@@ -137,3 +137,54 @@ async def test_card_metrics_count_and_reveal_nothing(real_db):
     assert SECRET_WORDS not in blob
     assert "4155550123" not in blob
     assert "Calls she brought up" in page
+
+
+async def test_reached_the_child_counts_either_copy_and_flags_neither(real_db):
+    """A sent card reached the child if WhatsApp delivered it or SES took
+    the email. One that neither can still deliver reached no one; one
+    whose WhatsApp status has not come back yet is not counted as lost."""
+    user_id = f"rch-{uuid.uuid4().hex[:8]}"
+    real_db.add(
+        UserProfileModel(
+            user_id=user_id,
+            name="Kamala",
+            whatsapp_number=f"+9197{uuid.uuid4().int % 10**8:08d}",
+            preferred_language="ml-IN",
+            scheduled_time=time(10, 0),
+            conversation_cards_enabled=True,
+        )
+    )
+    real_db.add(
+        FamilyAccount(
+            email=f"{user_id}@example.com", user_id=user_id, child_name="Vikram"
+        )
+    )
+    await real_db.commit()
+    sent_at = NOW - timedelta(days=1)
+    for wa_sid, wa_status, email in [
+        ("SMa", "delivered", None),  # WhatsApp reached them
+        ("SMb", "undelivered", "accepted"),  # the email saved it
+        ("SMc", "undelivered", "failed"),  # neither
+        (None, None, None),  # WhatsApp skipped, no email: neither
+        ("SMe", "sent", None),  # still waiting on WhatsApp
+    ]:
+        await card(
+            real_db,
+            user_id,
+            "sent",
+            scheduled_for=sent_at,
+            wa_message_sid=wa_sid,
+            wa_delivery_status=wa_status,
+            email_status=email,
+        )
+
+    m = await metrics.compute_metrics(real_db, now=NOW, excluded_user_ids=frozenset())
+    d = m["conversation_cards"]["delivery"]
+    assert d["reached_child"]["last_7d"] == 2
+    assert d["reached_nobody"]["last_7d"] == 2
+    assert d["whatsapp_failed"] == 2
+    assert d["whatsapp_failed_email_accepted"] == 1
+    [family] = [f for f in m["families"] if f["user_id"] == user_id]
+    assert family["cards_unreached_30d"] == 2
+    assert family["label"] == "Vikram's parent"
+    assert "cards that reached no one, 7 days" in metrics_page.render(m)

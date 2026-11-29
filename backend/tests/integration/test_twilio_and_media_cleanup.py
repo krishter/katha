@@ -17,15 +17,12 @@ import httpx
 import pytest
 from sqlalchemy import select
 
-from core import erasure, orchestrator, parent_consent, twilio_cleanup, usage
+from core import erasure, parent_consent, twilio_cleanup, usage
 from main import app
 from media import storage
 from models.consent_record import ConsentRecord
 from models.db import AsyncSessionLocal, get_db
 from models.media_object import MediaObject
-from models.memory_card import MemoryCard
-from models.session import Session
-from models.story_atom import StoryAtom
 from models.twilio_deletion import TwilioDeletion
 from models.user_profile import UserProfileModel
 
@@ -315,65 +312,3 @@ async def test_a_twilio_delete_that_fails_at_erasure_is_kept_without_her_name(
     assert f"twilio:{sid}" in report.failures
     queued = await _queued(real_db, sid)
     assert queued is not None and queued.user_id == "DELETED"
-
-
-# ── a card whose send failed is still tracked ────────────────────────────────
-
-
-async def test_a_failed_card_send_keeps_the_key_so_erasure_finds_it(real_db, bucket):
-    parent = await _consented_parent(real_db)
-    profile = (
-        await real_db.execute(
-            select(UserProfileModel).where(UserProfileModel.user_id == parent.user_id)
-        )
-    ).scalar_one()
-    profile.family_whatsapp_number = "+919000000500"
-    profile.family_number_confirmed_at = datetime.now(timezone.utc)
-    session = Session(
-        id=uuid.uuid4(),
-        user_id=parent.user_id,
-        session_number=1,
-        domain="childhood",
-        exchange_count=2,
-        status="completed",
-        started_at=datetime.now(timezone.utc),
-    )
-    real_db.add(session)
-    await real_db.commit()
-    # Plain values: the session is expired below, and an expired row's
-    # attributes cannot be read outside a greenlet.
-    session_id = session.id
-    real_db.add(
-        StoryAtom(
-            session_id=session_id,
-            user_id=parent.user_id,
-            domain="childhood",
-            narrative="By the river.",
-            who=[],
-            open_threads=[],
-            completeness_score=4,
-            verbatim_quote="the river was our whole world",
-        )
-    )
-    await real_db.commit()
-
-    whatsapp = MagicMock()
-    whatsapp.send_image = AsyncMock(side_effect=RuntimeError("twilio down"))
-    with patch("core.orchestrator.get_whatsapp_adapter", return_value=whatsapp):
-        await orchestrator._generate_and_deliver_memory_card(
-            str(session_id), parent.user_id, real_db
-        )
-
-    real_db.expire_all()
-    card = (
-        await real_db.execute(
-            select(MemoryCard).where(MemoryCard.session_id == session_id)
-        )
-    ).scalar_one()
-    key = card.image_s3_key
-    assert card.delivery_status == "failed"
-    assert key in bucket.objects
-
-    async with AsyncSessionLocal() as db:
-        await erasure.erase_user(parent.user_id, db, actor="test")
-    assert key not in bucket.objects

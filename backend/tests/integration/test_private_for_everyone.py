@@ -18,7 +18,7 @@ import re
 import uuid
 from datetime import datetime, time, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -27,6 +27,7 @@ from sqlalchemy import select
 from core import orchestrator, session_manager
 from core.auth import get_current_user
 from main import app
+from models.conversation_card import ConversationCard
 from models.db import AsyncSessionLocal, get_db
 from models.memory_card import MemoryCard
 from models.session import Session
@@ -245,20 +246,18 @@ def alerts(monkeypatch):
     return sent
 
 
-async def _make_memory_card(db, session_id, user_id):
-    whatsapp = MagicMock()
-    whatsapp.send_image = AsyncMock(return_value="SM_CARD")
-    with (
-        patch("core.orchestrator.storage.upload_media", new=AsyncMock()),
-        patch("core.orchestrator.get_whatsapp_adapter", return_value=whatsapp),
-    ):
-        await orchestrator._generate_and_deliver_memory_card(session_id, user_id, db)
+async def _session_outputs_made(db, session_id, user_id) -> int:
+    """Run everything a finished session sends, and count what it made for
+    the family: memory cards (retired, so none) and conversation cards."""
+    with patch("core.orchestrator.run_post_session", new=AsyncMock()):
+        await orchestrator._produce_session_outputs(session_id, user_id, db)
     db.expire_all()
-    return (
-        await db.execute(
-            select(MemoryCard).where(MemoryCard.session_id == uuid.UUID(session_id))
+    made = 0
+    for model in (MemoryCard, ConversationCard):
+        made += len(
+            (await db.execute(select(model.id).where(model.user_id == user_id))).all()
         )
-    ).scalar_one_or_none()
+    return made
 
 
 # ── the acceptance case: cards off, "don't tell my son" ──────────────────────
@@ -294,30 +293,9 @@ async def test_a_cards_off_parent_is_heard(real_db, alerts):
         assert await family.story_titles() == []
         assert await family.export_titles() == []
 
-    # It was the session's only story, so there is no card at all.
-    assert await _make_memory_card(real_db, session_id, user_id) is None
-
-
-async def test_the_card_uses_only_what_she_did_not_keep_private(real_db, alerts):
-    user_id = await _parent(real_db)
-    session_id = await _session(real_db, user_id)
-    private = await _turn(real_db, user_id, session_id, "Don't tell my son, but…")
-    shared = await _turn(real_db, user_id, session_id, "We lived by the river.")
-
-    model = _Model(
-        _extraction(restriction="this_turn", title="The secret"),
-        _extraction(title="The river house"),
-    )
-    await _extract(real_db, user_id, session_id, private, "Don't tell…", model)
-    await _extract(real_db, user_id, session_id, shared, "We lived…", model)
-
-    card = await _make_memory_card(real_db, session_id, user_id)
-    atom = (
-        await real_db.execute(
-            select(StoryAtom).where(StoryAtom.id == card.story_atom_id)
-        )
-    ).scalar_one()
-    assert atom.turn_id == shared
+    # It was the session's only story, and her family has no cards: nothing
+    # is sent to the child at all.
+    assert await _session_outputs_made(real_db, session_id, user_id) == 0
 
 
 # ── topic privacy reaches every session, and later turns ─────────────────────
@@ -454,8 +432,26 @@ async def test_a_card_already_sent_is_hidden_and_reported(real_db, alerts):
     await _done_turn_with_atom(
         real_db, user_id, first, "My brother was ill for years.", "Brother, ill"
     )
-    card = await _make_memory_card(real_db, first, user_id)
-    assert card is not None and card.twilio_message_sid == "SM_CARD"
+    # A memory card sent before the memory card was retired: it is still
+    # on her family's dashboard and must be hidden when she asks.
+    atom = (
+        await real_db.execute(
+            select(StoryAtom).where(StoryAtom.session_id == uuid.UUID(first))
+        )
+    ).scalar_one()
+    real_db.add(
+        MemoryCard(
+            session_id=uuid.UUID(first),
+            user_id=user_id,
+            story_atom_id=atom.id,
+            verbatim_quote="he was ill for years",
+            domain="family_ancestors",
+            image_s3_key=f"cards/{first}.png",
+            twilio_message_sid="SM_CARD",
+            delivery_status="delivered",
+        )
+    )
+    await real_db.commit()
 
     second = await _session(real_db, user_id, 2)
     asking = await _turn(real_db, user_id, second, "Never tell anyone about him.")

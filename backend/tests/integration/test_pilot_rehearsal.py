@@ -4,8 +4,9 @@ realistic session through orchestrator.process_voice_turn against a real
 Postgres database, mocking only the paid external APIs (Sarvam STT/TTS,
 Anthropic, OpenAI embeddings) and the Twilio send (via the stub adapter,
 already the test-time default). Everything else — turn persistence, story
-atom extraction and embedding, session lifecycle, domain progression, and
-memory card generation — runs for real.
+atom extraction and embedding, session lifecycle and domain progression
+— runs for real. Nothing is sent to the child after the session: the memory
+card is retired.
 
 Scenario: 5 turns, one elderly user, one session, domain "childhood"
 (target_story_atoms=3):
@@ -155,10 +156,6 @@ async def test_full_session_pilot_rehearsal(real_db):
             "core.orchestrator.entity_extractor.extract_entities",
             new=AsyncMock(),
         ),
-        patch(
-            "core.orchestrator.storage.upload_media",
-            new=AsyncMock(return_value="cards/pilot-test.png"),
-        ),
     ):
         for turn_num in range(1, 6):
             result = await orchestrator.process_voice_turn(
@@ -213,20 +210,11 @@ async def test_full_session_pilot_rehearsal(real_db):
         assert atom.embedding is None
         assert atom.embedding_failed is False
 
-    # ── Exactly one memory card generated and delivered ──────────────────
+    # ── Nothing sent to the child: the memory card is retired ────────────
     cards_result = await db.execute(
         select(MemoryCard).where(MemoryCard.user_id == user_id)
     )
-    cards = cards_result.scalars().all()
-    assert len(cards) == 1
-    # Queued, not delivered. This used to assert delivered_at was set the
-    # moment Twilio accepted the send, which is what let every memory card
-    # be recorded as delivered while Meta was rejecting all of them with
-    # 63016. delivered_at is now written only by the status callback, and
-    # only for a status that means the handset got it.
-    assert cards[0].delivery_status == "queued"
-    assert cards[0].delivered_at is None
-    assert cards[0].twilio_message_sid
+    assert cards_result.scalars().all() == []
 
     # ── Session completed with ended_reason set ───────────────────────────
     session_result = await db.execute(

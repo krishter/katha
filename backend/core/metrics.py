@@ -10,8 +10,10 @@ Two rules shape every query here:
 - **No personal data.** Only ids, timestamps, statuses, scores, counts and
   enum-like labels are ever selected. Names, numbers, emails, transcripts,
   narratives, quotes and crisis patterns are never read, so they cannot
-  leak into the response even by mistake. Families are identified by
-  `user_id` alone.
+  leak into the response even by mistake. One exception, the owner's
+  decision on 2026-11-29: the child's first name, so a family reads as
+  "Vikram's parent" rather than a bare `user_id` (`family_labels`). It is
+  the only name selected, and only for that label.
 - **One definition of a conversation**, `session_manager.is_conversation`,
   shared with the free-tier counter.
 
@@ -49,6 +51,7 @@ from models.session import Session
 from models.story_atom import StoryAtom
 from models.user_profile import UserProfileModel
 from prompts.domains import get_domain_sequence
+from prompts.system_prompt import _language_name
 from speech import catalogue
 
 # India has no daylight saving, so a fixed offset is exact and needs no tz
@@ -175,6 +178,8 @@ async def _load(db: AsyncSession, excluded: frozenset[str]) -> _World:
             await db.execute(
                 select(
                     FamilyAccount.user_id,
+                    # For the label only (module docstring).
+                    FamilyAccount.child_name,
                     FamilyAccount.plan,
                     FamilyAccount.onboarding_complete,
                     FamilyAccount.created_at,
@@ -840,6 +845,25 @@ def _conversation_cards(world: _World, w: _Windows) -> dict:
                     ).items()
                 )
             ),
+            # At least one copy reached the child, and the cards that
+            # reached no one. A failed WhatsApp copy sends the email
+            # (cards/deliver.after_whatsapp_failed); this counts what
+            # neither saved.
+            "reached_child": w.count(
+                [c for c in sent if _reached(c)], lambda c: c.scheduled_for
+            ),
+            "reached_nobody": w.count(
+                [c for c in sent if _reached_nobody(c)], lambda c: c.scheduled_for
+            ),
+            "whatsapp_failed": sum(
+                1 for c in sent if c.wa_delivery_status in delivery.FAILED_STATUSES
+            ),
+            "whatsapp_failed_email_accepted": sum(
+                1
+                for c in sent
+                if c.wa_delivery_status in delivery.FAILED_STATUSES
+                and c.email_status == "accepted"
+            ),
             "email_accepted": sum(1 for c in sent if c.email_status == "accepted"),
             "email_failed": sum(1 for c in cards if c.email_status == "failed"),
             "email_turned_off": sum(
@@ -1159,6 +1183,49 @@ def _plans(world: _World) -> dict:
     }
 
 
+def family_labels(world: _World) -> dict[str, str]:
+    """A readable name for each storyteller: "Vikram's parent". Two
+    families with the same child's name are told apart by her language,
+    then by the end of the id; a family with no child name on file is
+    "Family <end of id>"."""
+    child_of = {f.user_id: (f.child_name or "").strip() for f in world.families}
+    base = {
+        u: f"{child_of[u]}'s parent" if child_of.get(u) else f"Family {u[-6:]}"
+        for u in world.storytellers
+    }
+    seen = Counter(base.values())
+    labels = {}
+    for u, label in base.items():
+        if seen[label] > 1:
+            lang = world.storytellers[u].preferred_language or ""
+            label = f"{label} ({_language_name(lang) if lang else u[-6:]})"
+        labels[u] = label
+    seen = Counter(labels.values())
+    return {
+        u: f"{label} · {u[-6:]}" if seen[label] > 1 else label
+        for u, label in labels.items()
+    }
+
+
+def _reached(c) -> bool:
+    """At least one copy of a sent card reached the child: WhatsApp says
+    delivered or read, or SES accepted the email (bounces are not tracked
+    yet, so accepted is the closest the record gets)."""
+    return (
+        c.wa_delivery_status in delivery.DELIVERED_STATUSES
+        or c.email_status == "accepted"
+    )
+
+
+def _reached_nobody(c) -> bool:
+    """Neither copy can still arrive: the email was not accepted, and
+    WhatsApp was never sent or reported failed. A WhatsApp copy still
+    waiting for its status is not counted."""
+    return c.email_status != "accepted" and (
+        not c.wa_sent or c.wa_delivery_status in delivery.FAILED_STATUSES
+    )
+
+
 def _families(world: _World, w: _Windows) -> list[dict]:
     plan_of = {f.user_id: f.plan for f in world.families}
     account_of = {f.user_id: f for f in world.families}
@@ -1167,6 +1234,7 @@ def _families(world: _World, w: _Windows) -> list[dict]:
     convs = [s for s in _conversations(world) if _aware(s.started_at) <= w.now]
     cost_rows = [u for u in world.usage if w.contains("last_30d", u.created_at)]
 
+    labels = family_labels(world)
     out = []
     for user_id, profile in world.storytellers.items():
         mine = [s for s in convs if s.user_id == user_id]
@@ -1187,6 +1255,7 @@ def _families(world: _World, w: _Windows) -> list[dict]:
         out.append(
             {
                 "user_id": user_id,
+                "label": labels[user_id],
                 "onboarded_at_ist": ist_iso(profile.created_at),
                 "parent_consented": user_id in parent,
                 "parent_consent_asks": profile.parent_consent_asks or 0,
@@ -1208,6 +1277,14 @@ def _families(world: _World, w: _Windows) -> list[dict]:
                 ),
                 "cards_failed": sum(
                     1 for c in cards if c.delivery_status in ("failed", "undelivered")
+                ),
+                "cards_unreached_30d": sum(
+                    1
+                    for c in world.conv_cards
+                    if c.user_id == user_id
+                    and c.status == "sent"
+                    and w.contains("last_30d", c.scheduled_for)
+                    and _reached_nobody(c)
                 ),
                 "cards_sent_30d": sum(
                     1

@@ -230,3 +230,86 @@ async def test_a_whatsapp_status_callback_lands_on_the_card(real_db):
     assert await record_card_delivery(sid, "delivered", None, real_db)
     card = await get(real_db, card_id)
     assert card.wa_delivery_status == "delivered" and card.wa_delivered_at is not None
+
+
+# ── WhatsApp reported failed: the email copy is the backup ───────────────────
+
+
+async def _sent_card(db, *, email=True, email_fails_at_send=False):
+    """A card sent on its schedule. WhatsApp accepted it; the email copy
+    went too unless the family has none or SES failed at the time."""
+    user_id, card_id = await seed(db, email=email)
+    if email_fails_at_send:
+        with patch(
+            "cards.deliver.send_raw_email_ses",
+            new=AsyncMock(side_effect=RuntimeError("SES down")),
+        ):
+            await deliver.send_due_cards(db, Recorder(), now=NOW)
+    else:
+        await deliver.send_due_cards(db, Recorder(), now=NOW)
+    card = await get(db, card_id)
+    assert card.status == "sent" and card.wa_message_sid
+    return user_id, card
+
+
+async def test_whatsapp_failing_after_the_email_went_needs_nothing_more(real_db, alert):
+    _, card = await _sent_card(real_db)
+    first_email = card.email_message_id
+    assert card.email_status == "accepted"
+
+    with patch("cards.deliver.send_raw_email_ses", new=AsyncMock()) as ses:
+        await record_card_delivery(card.wa_message_sid, "undelivered", "63049", real_db)
+
+    ses.assert_not_awaited()
+    alert.assert_not_awaited()
+    card = await get(real_db, card.id)
+    assert card.wa_delivery_status == "undelivered"
+    assert card.wa_error_code == "63049"
+    assert card.email_message_id == first_email
+
+
+async def test_whatsapp_failing_when_the_email_did_not_go_sends_it_now(real_db, alert):
+    _, card = await _sent_card(real_db, email_fails_at_send=True)
+    assert card.email_status == "failed"
+
+    await record_card_delivery(card.wa_message_sid, "undelivered", "63049", real_db)
+
+    card = await get(real_db, card.id)
+    assert card.email_status == "accepted" and card.email_message_id
+    alert.assert_not_awaited()
+
+
+async def test_a_card_with_nowhere_left_to_go_alerts_with_ids_only(real_db, alert):
+    user_id, card = await _sent_card(real_db, email=False)
+
+    await record_card_delivery(card.wa_message_sid, "failed", "63016", real_db)
+
+    alert.assert_awaited_once()
+    subject, body = alert.await_args.args
+    assert str(card.id) in body and user_id in body and "63016" in body
+    # Never her words, nor what the child calls her.
+    for words in (card.title, card.hook, card.excerpt, card.call_prompt, "Amma"):
+        assert words not in subject + body
+
+
+async def test_a_repeated_failure_is_acted_on_once(real_db, alert):
+    _, card = await _sent_card(real_db, email_fails_at_send=True)
+
+    with patch(
+        "cards.deliver.send_raw_email_ses", new=AsyncMock(return_value="ses-1")
+    ) as ses:
+        await record_card_delivery(card.wa_message_sid, "failed", "63049", real_db)
+        await record_card_delivery(card.wa_message_sid, "undelivered", "63049", real_db)
+
+    ses.assert_awaited_once()
+
+
+async def test_a_failure_reported_after_delivery_is_ignored(real_db, alert):
+    _, card = await _sent_card(real_db, email_fails_at_send=True)
+    await record_card_delivery(card.wa_message_sid, "delivered", None, real_db)
+
+    with patch("cards.deliver.send_raw_email_ses", new=AsyncMock()) as ses:
+        await record_card_delivery(card.wa_message_sid, "undelivered", "63049", real_db)
+
+    ses.assert_not_awaited()
+    alert.assert_not_awaited()

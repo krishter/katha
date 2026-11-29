@@ -24,6 +24,7 @@ from models.memory_card import MemoryCard
 logger = logging.getLogger(__name__)
 
 DELIVERED_STATUSES = frozenset({"delivered", "read"})
+FAILED_STATUSES = frozenset({"failed", "undelivered"})
 
 
 async def record_card_delivery(
@@ -86,6 +87,13 @@ async def _record_conversation_card_delivery(
     if card is None:
         logger.debug("Status %s for %s matched no card", status, message_sid)
         return False
+    # Statuses can repeat or arrive out of order. Act on a failure once,
+    # and never on one reported after the card was delivered.
+    newly_failed = (
+        status in FAILED_STATUSES
+        and card.wa_delivery_status not in FAILED_STATUSES
+        and card.wa_delivered_at is None
+    )
     card.wa_delivery_status = status
     card.wa_error_code = error_code
     if status in DELIVERED_STATUSES and card.wa_delivered_at is None:
@@ -98,4 +106,12 @@ async def _record_conversation_card_delivery(
         status,
         f" (ErrorCode={error_code})" if error_code else "",
     )
+    if newly_failed:
+        # Imported here: cards.deliver reaches back into core.
+        from cards import deliver
+
+        try:
+            await deliver.after_whatsapp_failed(card, error_code, db)
+        except Exception:
+            logger.exception("Email fallback failed for card %s", card.id)
     return True

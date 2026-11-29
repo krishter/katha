@@ -14,7 +14,6 @@ from sqlalchemy import select, update
 import cards
 from adapters import gemini_embeddings, llm, sarvam_stt
 from adapters.llm import Message
-from adapters.whatsapp_stub import get_whatsapp_adapter
 from cards import asks as card_asks
 from cards import privacy as card_privacy
 from cards import write as card_writer
@@ -22,22 +21,17 @@ from config import settings
 from core import (
     alerts,
     conversation_policy,
-    family_number,
     parent_consent,
-    redact,
     session_manager,
     usage,
 )
 from core.fallback_audio import FailureStage, get_fallback_audio, get_fallback_text
 from core.session_manager import SessionState
 from extraction import entity_extractor, story_extractor
-from media import storage, tts
+from media import tts
 from media.audio_convert import convert_wav_to_ogg
 from memory import fact_store, vector_store
-from memory_cards import generator as memory_card_generator
-from memory_cards.generator import MemoryCardResult
 from models.crisis_event import CrisisEvent
-from models.memory_card import MemoryCard
 from models.session import Session
 from models.turn import Turn
 from models.user_profile import UserProfileModel
@@ -653,165 +647,6 @@ async def get_user_profile(user_id: str, db) -> Optional[UserProfileModel]:
     return result.scalar_one_or_none()
 
 
-async def save_memory_card(
-    session_id: str,
-    user_id: str,
-    card_result: MemoryCardResult,
-    s3_key: str,
-    message_sid: Optional[str],
-    db,
-    delivery_status: Optional[str] = None,
-) -> None:
-    """Persist a MemoryCard row for a generated and delivered card. Stores
-    only the S3 key — the dashboard generates a short-lived presigned URL
-    on demand (see api/routes/family.py); no permanent public URL exists."""
-    card = MemoryCard(
-        session_id=uuid.UUID(session_id),
-        user_id=user_id,
-        story_atom_id=(
-            uuid.UUID(card_result.story_atom_id) if card_result.story_atom_id else None
-        ),
-        verbatim_quote=card_result.verbatim_quote,
-        domain=card_result.domain,
-        image_s3_key=s3_key,
-        # Not delivered_at. Twilio returning a SID means Twilio accepted
-        # the message, which for WhatsApp says nothing about whether it
-        # arrived — one outside the 24-hour window is accepted, given a
-        # SID, then rejected by Meta asynchronously. delivered_at is set
-        # by the status callback (core/delivery.py) and only for a status
-        # that means the handset got it.
-        delivery_status=delivery_status or ("queued" if message_sid else None),
-        twilio_message_sid=message_sid,
-    )
-    db.add(card)
-    await db.commit()
-
-
-async def _generate_and_deliver_memory_card(session_id: str, user_id: str, db) -> None:
-    """
-    Generate a memory card from the session's best story atom and deliver
-    it to the adult child's WhatsApp. No-ops (with a warning log) if there's
-    no usable quote or no family_whatsapp_number on file — not every session
-    produces a card-worthy quote.
-    """
-    # One card per session. Both close paths can in principle reach this
-    # for the same session — the extraction-triggered close races the stale
-    # sweep — and the family should never get the same memory twice.
-    existing = await db.execute(
-        select(MemoryCard.id).where(MemoryCard.session_id == uuid.UUID(session_id))
-    )
-    if existing.scalar_one_or_none() is not None:
-        logger.info(
-            "Session %s already has a memory card — not making another", session_id
-        )
-        return
-
-    user_profile = await get_user_profile(user_id, db)
-    if user_profile is None:
-        logger.warning("No user_profile found for %s — skipping memory card", user_id)
-        return
-
-    card_result = await memory_card_generator.generate_memory_card(
-        session_id, user_id, user_profile.name, db
-    )
-    if not card_result:
-        logger.warning(
-            "No story atoms with quotes in session %s — no card generated", session_id
-        )
-        return
-
-    if not user_profile.family_whatsapp_number:
-        logger.warning(
-            "No family_whatsapp_number set for user %s — card not delivered", user_id
-        )
-        return
-
-    s3_key = f"cards/{session_id}.png"
-    await storage.upload_media(
-        card_result.image_bytes, s3_key, content_type="image/png"
-    )
-
-    # The family number is whatever the child typed until they prove it is
-    # theirs (core/family_number.py, P3). Until then the card is kept for
-    # the dashboard and not sent: a mistyped digit would send her words to
-    # a stranger. Only cards made after the confirmation are sent.
-    if not family_number.is_confirmed(user_profile):
-        logger.info(
-            "Family number for %s not confirmed — card for session %s stored, not sent",
-            user_id,
-            session_id,
-        )
-        await save_memory_card(
-            session_id=session_id,
-            user_id=user_id,
-            card_result=card_result,
-            s3_key=s3_key,
-            message_sid=None,
-            db=db,
-        )
-        return
-
-    caption = f"A memory from today's conversation with {user_profile.name} \U0001f338"
-    whatsapp = get_whatsapp_adapter()
-
-    # The adult child never messages Katha's number — they use the web
-    # dashboard — so no 24-hour customer-service window is ever open for
-    # them and a free-form media message is rejected by Meta with 63016.
-    # The approved template is the only delivery path that works.
-    #
-    # Variable mapping, which the registered template must match:
-    #   {{1}} the presigned object's key and query string; the template
-    #         supplies the host (see TWILIO_TEMPLATE_MEDIA_HOST)
-    #   {{2}} the parent's name
-    #   {{3}} the life chapter, as a person would say it
-    template_sid = settings.TWILIO_TEMPLATE_MEMORY_CARD
-    if not template_sid:
-        logger.warning(
-            "TWILIO_TEMPLATE_MEMORY_CARD is unset — sending the card free-form, "
-            "which Meta rejects (63016) unless %s has messaged us in the last "
-            "24 hours",
-            redact.phone(user_profile.family_whatsapp_number),
-        )
-
-    # Hand over the key just uploaded rather than the bytes — the adapter
-    # presigns it instead of uploading a second, untracked copy (S2.4b).
-    try:
-        message_sid = await whatsapp.send_image(
-            to_number=user_profile.family_whatsapp_number,
-            s3_key=s3_key,
-            caption=caption,
-            template_sid=template_sid or None,
-            template_variables={
-                "2": user_profile.name,
-                "3": domain_label(card_result.domain),
-            },
-        )
-    except Exception:
-        # The image is in the bucket already. Without a row naming its key,
-        # nothing could ever find it to delete (P6). Kept, marked failed.
-        logger.exception("Memory card send failed for session %s", session_id)
-        await save_memory_card(
-            session_id=session_id,
-            user_id=user_id,
-            card_result=card_result,
-            s3_key=s3_key,
-            message_sid=None,
-            db=db,
-            delivery_status="failed",
-        )
-        return
-
-    await save_memory_card(
-        session_id=session_id,
-        user_id=user_id,
-        card_result=card_result,
-        s3_key=s3_key,
-        message_sid=message_sid,
-        db=db,
-    )
-    logger.info("Memory card delivered for session %s: %s", session_id, message_sid)
-
-
 async def produce_session_outputs(session_id: str, user_id: str, db) -> None:
     """
     See _produce_session_outputs. Runs from a background task or the
@@ -826,7 +661,8 @@ async def produce_session_outputs(session_id: str, user_id: str, db) -> None:
 async def _produce_session_outputs(session_id: str, user_id: str, db) -> None:
     """
     Everything a finished session owes the family: entity extraction over
-    the whole transcript, then the memory card.
+    the whole transcript, Stories, then a conversation card draft for a
+    family that has cards.
 
     Shared by both ways a session can end. A conversation that simply
     stops — the normal way people end a chat — used to reach none of this,
@@ -868,33 +704,23 @@ async def _produce_session_outputs(session_id: str, user_id: str, db) -> None:
     if settings.STORIES_ENABLED:
         await story_consolidation.consolidate_for_session(session_id, user_id, db)
 
-    # Conversation cards replace the memory card for a family that has
-    # them (CONVERSATION_CARDS.md D2): today's card reaches the child
-    # without the parent's agreement, a conversation card never does. The
-    # profile is only read when the global switch is on, so with it off
-    # this is exactly the path it always was.
-    if settings.CONVERSATION_CARDS_ENABLED:
-        try:
-            profile = await get_user_profile(user_id, db)
-        except Exception:
-            # Not knowing whether she has cards, send nothing: falling back
-            # to the memory card would reach a cards family's child without
-            # her agreement.
-            logger.exception(
-                "Could not load profile for session %s — no card of either kind",
-                session_id,
-            )
-            return
-        if cards.enabled_for(profile):
-            await card_writer.draft_for_session(session_id, user_id, db)
-            return
-
+    # The child hears about her stories only through conversation cards
+    # (CONVERSATION_CARDS.md D2): a card leaves only after she has heard it
+    # and said yes. The per-session memory card, which reached the child
+    # without her agreement and as a free-form WhatsApp message Meta
+    # rejected (63049) whenever the child had not written in 24 hours, is
+    # retired. A family without cards gets nothing after a session.
+    if not settings.CONVERSATION_CARDS_ENABLED:
+        return
     try:
-        await _generate_and_deliver_memory_card(session_id, user_id, db)
+        profile = await get_user_profile(user_id, db)
     except Exception:
-        logger.exception(
-            "Memory card generation/delivery failed for session %s", session_id
-        )
+        logger.exception("Could not load profile for session %s — no card", session_id)
+        return
+    if cards.enabled_for(profile):
+        await card_writer.draft_for_session(session_id, user_id, db)
+    else:
+        logger.info("Cards are off for %s — nothing sent for this session", user_id)
 
 
 async def close_and_process_session(

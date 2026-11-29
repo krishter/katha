@@ -21,15 +21,13 @@ import pytest
 from sqlalchemy import select, text
 
 from adapters.whatsapp_stub import get_whatsapp_adapter
-from core import family_number, orchestrator, parent_consent
+from cards.deliver import whatsapp_skip_reason
+from core import family_number, parent_consent
 from core.auth import get_current_user
 from main import app
 from models.consent_record import ConsentRecord
 from models.db import AsyncSessionLocal, get_db
 from models.family_account import FamilyAccount
-from models.memory_card import MemoryCard
-from models.session import Session
-from models.story_atom import StoryAtom
 from models.user_profile import UserProfileModel
 
 pytestmark = pytest.mark.integration
@@ -237,62 +235,25 @@ async def test_onboarding_records_what_she_calls_the_child(real_db):
 # ── the family number ────────────────────────────────────────────────────────
 
 
-async def _session_with_a_story(db, user_id: str) -> str:
-    session = Session(
-        id=uuid.uuid4(),
-        user_id=user_id,
-        session_number=1,
-        domain="childhood",
-        exchange_count=3,
-        status="completed",
-        started_at=datetime.now(timezone.utc),
-    )
-    db.add(session)
-    await db.commit()
-    db.add(
-        StoryAtom(
-            session_id=session.id,
-            user_id=user_id,
-            domain="childhood",
-            narrative="Lived near the river at Kumbakonam.",
-            who=[],
-            open_threads=[],
-            completeness_score=4,
-            verbatim_quote="the street smelled of jasmine",
-        )
-    )
-    await db.commit()
-    return str(session.id)
-
-
-async def _make_card(db, user_id: str):
-    # The webhook confirmed the number in its own session; read it fresh.
+async def _whatsapp_skip(db, user_id: str):
+    """Why a card's WhatsApp copy could not go to this family right now,
+    or None if it could (cards/deliver.py). The webhook confirmed the
+    number in its own session, so the profile is read fresh."""
     db.expire_all()
-    session_id = await _session_with_a_story(db, user_id)
-    whatsapp = MagicMock()
-    whatsapp.send_image = AsyncMock(return_value="SM_CARD")
-    with (
-        patch("core.orchestrator.storage.upload_media", new=AsyncMock()),
-        patch("core.orchestrator.get_whatsapp_adapter", return_value=whatsapp),
-    ):
-        await orchestrator._generate_and_deliver_memory_card(session_id, user_id, db)
-    db.expire_all()
-    card = (
+    profile = (
         await db.execute(
-            select(MemoryCard).where(MemoryCard.session_id == uuid.UUID(session_id))
+            select(UserProfileModel).where(UserProfileModel.user_id == user_id)
         )
     ).scalar_one()
-    return card, whatsapp
+    return whatsapp_skip_reason(profile, "HXcard"), profile
 
 
-async def test_a_card_for_an_unconfirmed_number_is_kept_not_sent(real_db):
+async def test_a_card_for_an_unconfirmed_number_is_not_sent(real_db):
     user_id, _ = await _family(real_db, consented=True)
 
-    card, whatsapp = await _make_card(real_db, user_id)
+    skip, _ = await _whatsapp_skip(real_db, user_id)
 
-    whatsapp.send_image.assert_not_awaited()
-    assert card.twilio_message_sid is None
-    assert card.image_s3_key, "kept for the dashboard"
+    assert skip == "family_number_unconfirmed"
 
 
 async def test_confirming_the_number_lets_the_next_card_go(real_db):
@@ -336,10 +297,9 @@ async def test_confirming_the_number_lets_the_next_card_go(real_db):
         stats = (await api.client.get("/family/stats")).json()
         assert stats["family_number_confirmed"] is True
 
-    card, whatsapp = await _make_card(real_db, user_id)
-    whatsapp.send_image.assert_awaited_once()
-    assert whatsapp.send_image.await_args.kwargs["to_number"] == _FAMILY
-    assert card.twilio_message_sid == "SM_CARD"
+    skip, profile = await _whatsapp_skip(real_db, user_id)
+    assert skip is None
+    assert profile.family_whatsapp_number == _FAMILY
     assert parent_number != _FAMILY
 
 

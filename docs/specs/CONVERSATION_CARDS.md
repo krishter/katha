@@ -51,7 +51,7 @@ It does not wait for the Stories build. Cards come from approved story atoms. Ap
 | # | Decision | Answer |
 |---|---|---|
 | D1 | Where card content comes from | **Approved story atoms and their source turns**, not Stories. Approval happens per card at read-back (§6). |
-| D2 | The existing per-session memory card | **Replaced** for families with this feature on. Today's card reaches the child without the parent's agreement. The image and delivery code are reused. |
+| D2 | The existing per-session memory card | **Replaced** for families with this feature on. Today's card reaches the child without the parent's agreement. The image and delivery code are reused. **Retired for everyone 2026-11-29:** a family without cards is sent nothing after a session. The memory card went free-form and Meta rejected it (63049) whenever the child had not written in 24 hours, with no email copy. Every pilot family has cards on. |
 | D3 | Operator review | ~~**Every card is reviewed by Krish** before the parent hears it. A flag turns this off later.~~ **Reversed 2026-11-15:** no one at Katha reads a family's cards. `CARDS_OPERATOR_REVIEW` is off by default; a card that passes its checks goes straight to her read-back. See `STORIES.md` §6c for a corrected card that can't be rewritten. |
 | D4 | Cadence | **Up to 2 cards in any rolling 7 days**, each sent before a call. |
 | D5 | Name | **"Conversation cards"** internally. The child sees "Did you know?" |
@@ -246,6 +246,7 @@ Sent at the same scheduled time as the WhatsApp card, to `family_accounts.email`
   - Two buttons: **"I didn't know this!"** and **"Ask {parent_title} something"**. Each is a signed link with a 30-day, single-card token. They go to a small page at `katha.life/family/card/{id}` that records the tap, or takes a typed question (§10). No login needed.
   - Footer: why they're getting this; a link to turn card emails off (also sent as a `List-Unsubscribe` header, one-click).
 - **Transport:** a new `core/email.py` with `send_email_ses` moved out of `core/auth.py` and a new `send_raw_email_ses` (MIME with inline image). SES ap-south-1, as today.
+- **When WhatsApp fails (added 2026-11-29).** If Twilio reports a card's WhatsApp copy `undelivered` or `failed`, and the email copy was not accepted at send time, the email is sent then (`cards/deliver.after_whatsapp_failed`, from the status callback, once per card). If it cannot be, the operator is alerted with ids and the error code only. The metrics page counts cards that reached the child and cards that reached no one, and flags the latter.
 - **Status honesty:** for the pilot we record `email_message_id` and `email_status = accepted`. "Accepted by SES" is not "delivered", the same lesson as memory cards. Bounce and complaint events (SES → SNS → an endpoint) are a follow-up (§16, Q3). Opens are not tracked (privacy, and Apple Mail Privacy Protection makes them meaningless). Button clicks are tracked.
 - **Before sending to real families:** confirm SES production access (out of sandbox), and Easy DKIM, SPF and DMARC on `katha.life`.
 

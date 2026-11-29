@@ -27,8 +27,10 @@ What it drives, in order:
      7. Run two sessions, a day apart
      8. Assert session 2's Layer 3 carries facts, significant people and
         open threads from session 1
-     9. Assert a memory card was generated and delivered
-    10. Assert the card and stories are visible through the family API
+     9. Assert nothing was sent to the child after the session (the memory
+        card is retired; only a card she approved ever reaches them)
+    10. Assert the stories are visible through the family API, and that a
+        presigned media URL is addressed to the region and fetchable
     11. Delete the user through the real endpoint
     12. Verify deletion by direct table and bucket inspection
 
@@ -84,6 +86,7 @@ from core.auth import get_current_user  # noqa: E402
 from main import app  # noqa: E402
 from media import storage  # noqa: E402
 from models.consent_record import ConsentRecord  # noqa: E402
+from models.conversation_card import ConversationCard  # noqa: E402
 from models.db import AsyncSessionLocal, get_db  # noqa: E402
 from models.erasure_log import ErasureLog  # noqa: E402
 from models.fact import Fact  # noqa: E402
@@ -559,9 +562,10 @@ async def run(report: Report, use_s3: bool, state: dict) -> None:
             )
 
             # New families get conversation cards (2026-10-21). This
-            # rehearsal drives the memory-card path, so it turns cards off
-            # for its own family; cards have their own suites
-            # (tests/integration/test_card_*.py).
+            # rehearsal turns them off for its own family: its scripted
+            # dialogue predates the card asks, and cards have their own
+            # suites (tests/integration/test_card_*.py). A family without
+            # cards is sent nothing after a session (step 9).
             rehearsal_profile = (
                 await db.execute(
                     select(UserProfileModel).where(UserProfileModel.user_id == user_id)
@@ -574,9 +578,7 @@ async def run(report: Report, use_s3: bool, state: dict) -> None:
             )
             rehearsal_profile.conversation_cards_enabled = False
             await db.commit()
-            report.note(
-                "cards turned off for this rehearsal family: it tests the memory card"
-            )
+            report.note("cards turned off for this rehearsal family")
 
             buyer_consents = (
                 (
@@ -966,82 +968,34 @@ async def run(report: Report, use_s3: bool, state: dict) -> None:
             report.note(f"facts: {prior.facts}")
             report.note(f"open threads: {prior.open_threads}")
 
-            # ── 9. Memory card ───────────────────────────────────────────
-            report.step("Assert a memory card was generated and delivered")
-            cards = (
-                (
-                    await db.execute(
-                        select(MemoryCard).where(MemoryCard.user_id == user_id)
+            # ── 9. Nothing reaches the child without her yes ────────────
+            report.step("Assert nothing was sent to the child after the session")
+            memory_cards = (
+                await db.execute(
+                    select(MemoryCard.id).where(MemoryCard.user_id == user_id)
+                )
+            ).all()
+            report.check(
+                not memory_cards,
+                "no memory card was made (retired: it reached the child "
+                "without her agreement)",
+                f"got {len(memory_cards)}",
+            )
+            conversation_cards = (
+                await db.execute(
+                    select(ConversationCard.id).where(
+                        ConversationCard.user_id == user_id
                     )
                 )
-                .scalars()
-                .all()
-            )
-            report.require(
-                len(cards) == 1,
-                "exactly one memory card row for session 1",
-                f"got {len(cards)}",
-            )
-            card = cards[0]
-            report.require(
-                bool(card.twilio_message_sid),
-                "the card was handed to WhatsApp and its message id recorded",
-            )
+            ).all()
             report.check(
-                card.delivered_at is None,
-                "accepted is not delivered: no delivery stamp before Twilio says so",
-                "delivered_at is set only by the status callback",
+                not conversation_cards,
+                "no conversation card for a family with cards off",
+                f"got {len(conversation_cards)}",
             )
-            # Plain values before expire_all(), as in step 8.
-            card_id, card_sid = card.id, card.twilio_message_sid
-            # The stub sends nothing, so nothing calls back. Post the
-            # callback Twilio would send once the child's phone has the card,
-            # through the real endpoint, and check that it is what marks the
-            # card delivered.
-            callback = await client.post(
-                "/webhook/twilio/status",
-                data={
-                    "MessageSid": card_sid,
-                    "MessageStatus": "delivered",
-                },
-            )
-            report.check(
-                callback.status_code == 200,
-                "the status callback is accepted",
-                str(callback.status_code),
-            )
-            db.expire_all()
-            card = (
-                await db.execute(select(MemoryCard).where(MemoryCard.id == card_id))
-            ).scalar_one()
-            report.check(
-                card.delivered_at is not None,
-                "the card was delivered, not merely generated",
-            )
-            report.check(
-                bool(card.verbatim_quote),
-                "the card carries a verbatim quote",
-            )
-            report.check(
-                bool(card.image_s3_key), "the card's S3 key is recorded on the row"
-            )
-
-            if use_s3:
-                report.check(
-                    _object_exists(card.image_s3_key),
-                    "the card image really exists in the bucket",
-                    card.image_s3_key,
-                )
-            else:
-                report.check(
-                    card.image_s3_key in memory_bucket,
-                    "the card image was uploaded (in-memory bucket)",
-                    card.image_s3_key,
-                )
-                report.skip("card image exists in the bucket", "--skip-s3")
 
             # ── 10. Visible through the family API ───────────────────────
-            report.step("Assert the card and stories are visible to the family")
+            report.step("Assert the stories are visible to the family")
             stories_response = await client.get("/family/stories")
             report.require(
                 stories_response.status_code == 200,
@@ -1060,32 +1014,40 @@ async def run(report: Report, use_s3: bool, state: dict) -> None:
             )
 
             cards_response = await client.get("/family/cards")
-            report.require(
-                cards_response.status_code == 200,
-                "GET /family/cards returns 200",
+            report.check(
+                cards_response.status_code == 200
+                and cards_response.json().get("cards") == [],
+                "GET /family/cards returns 200 and lists no card",
                 f"{cards_response.status_code} {cards_response.text[:200]}",
             )
-            card_rows = cards_response.json().get("cards", [])
-            report.check(len(card_rows) == 1, "the memory card is listed")
 
-            image_url = card_rows[0]["image_url"] if card_rows else ""
-            report.check(
-                settings.AWS_S3_REGION in image_url,
-                "the card's presigned URL carries the region in its host",
-                "a URL signed for ap-south-1 but addressed to the global "
-                "endpoint returns 403 for every viewer (the S4.0 defect)",
-            )
-            if use_s3 and image_url:
-                # The assertion mocks could never make: actually fetch it.
-                async with httpx.AsyncClient() as raw:
-                    fetched = await raw.get(image_url)
+            # Card images on the dashboard are presigned like every other
+            # object. A probe object, written and removed here, keeps the
+            # check on that URL now that the session makes no image.
+            probe_key = f"rehearsal/probe-{uuid.uuid4().hex}.txt"
+            await storage.upload_media(b"probe", probe_key, content_type="text/plain")
+            try:
+                image_url = await storage.generate_presigned_url(probe_key)
                 report.check(
-                    fetched.status_code == 200,
-                    "the presigned card URL is actually fetchable",
-                    f"HTTP {fetched.status_code} — the family would see a broken image",
+                    settings.AWS_S3_REGION in image_url,
+                    "a presigned media URL carries the region in its host",
+                    "a URL signed for ap-south-1 but addressed to the global "
+                    "endpoint returns 403 for every viewer (the S4.0 defect)",
                 )
-            else:
-                report.skip("presigned card URL is fetchable", "--skip-s3")
+                if use_s3:
+                    # The assertion mocks could never make: actually fetch it.
+                    async with httpx.AsyncClient() as raw:
+                        fetched = await raw.get(image_url)
+                    report.check(
+                        fetched.status_code == 200,
+                        "the presigned media URL is actually fetchable",
+                        f"HTTP {fetched.status_code} — the family would see "
+                        "a broken image",
+                    )
+                else:
+                    report.skip("presigned media URL is fetchable", "--skip-s3")
+            finally:
+                await storage.delete_media(probe_key)
 
             stats_response = await client.get("/family/stats")
             report.check(
@@ -1104,8 +1066,7 @@ async def run(report: Report, use_s3: bool, state: dict) -> None:
             # "verify" the absence of objects that never existed, which is
             # the shape of check that let gate 5.5's two stranded objects
             # through in the first place.
-            tracked_keys = [card.image_s3_key]
-            tracked_keys += [
+            tracked_keys = [
                 key
                 for key in (
                     await db.execute(
@@ -1143,9 +1104,15 @@ async def run(report: Report, use_s3: bool, state: dict) -> None:
             report.note(f"tracked keys: {tracked_keys}")
 
             before = await _row_counts(db, user_id)
+            # memory_cards is still counted after deletion (old rows exist
+            # for real families) but a session no longer makes one.
             report.require(
-                all(count > 0 for count in before.values()),
-                "every table has rows to delete",
+                all(
+                    count > 0
+                    for table, count in before.items()
+                    if table != "memory_cards"
+                ),
+                "every table a session fills has rows to delete",
                 str(before),
             )
 
