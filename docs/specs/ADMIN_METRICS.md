@@ -358,4 +358,4 @@ Follow `.claude/rules/testing.md`. Run targeted tests during the build.
 ## 12. Later (not this PR)
 
 - Stories section once the §8 stories table exists (promoted, pending approval, approved, fidelity failed)
-- Optional: storyteller first names in the per-family table if the pseudonymous IDs prove impractical (deliberately omitted for now)
+- ~~Optional: storyteller first names in the per-family table if the pseudonymous IDs prove impractical~~ **Done 2026-11-29, owner's decision:** each family reads as "<child's first name>'s parent" (`core/metrics.family_labels`), with the `user_id` underneath. The child's first name is the only name the page reads; the parent's name, numbers and emails still never are. Two families with the same child's name are told apart by the parent's language, then by the end of the id.

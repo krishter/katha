@@ -30,7 +30,7 @@ from core.metrics import (
 # An attention tile appears once its number is past its line.
 CRISIS_EVENTS_7D_OVER = 0
 EMPTY_SESSIONS_7D_OVER = 0
-FAILED_MEMORY_CARDS_7D_OVER = 0
+UNREACHED_CARDS_7D_OVER = 0
 WASTED_OUTBOUND_7D_OVER = 0
 VOICE_FALLBACK_RATE_OVER = 0.01
 RETRIEVAL_FALLBACK_RATE_OVER = 0.01
@@ -133,7 +133,8 @@ ul.flist { list-style: none; padding: 0; margin: 0; display: none; }
 ul.flist li { background: var(--card); border: 1px solid var(--line);
   border-radius: 8px;
   padding: 10px 12px; margin: 6px 0; }
-ul.flist .id { font-weight: 600; word-break: break-all; }
+.id { font-size: .75rem; color: var(--soft); font-weight: 400;
+  word-break: break-all; }
 @media (max-width: 600px) {
   .ftable { display: none; }
   ul.flist { display: block; }
@@ -409,7 +410,11 @@ def _conversation_cards(c: dict) -> str:
         + f"<li>WhatsApp delivered {_e(wa['delivered'])}/{_e(wa['sent'])} "
         f"({_pct(wa['rate'])}); by country {by_country}; skipped "
         f"{_kv(deliv['whatsapp_skipped'])}; stopped {_e(deliv['whatsapp_stopped'])}"
-        "</li>"
+        "</li>" + f"<li><b>Reached the child: {_e(deliv['reached_child']['all_time'])}"
+        f"/{_e(deliv['sent']['all_time'])}</b> (WhatsApp delivered, or email "
+        f"accepted); <b>reached no one: {_e(deliv['reached_nobody']['all_time'])}"
+        f"</b>. WhatsApp failed {_e(deliv['whatsapp_failed'])}, of which the "
+        f"email went for {_e(deliv['whatsapp_failed_email_accepted'])}</li>"
         + f"<li>Email accepted by SES {_e(deliv['email_accepted'])} (not the same "
         f"as delivered), failed {_e(deliv['email_failed'])}, turned off "
         f"{_e(deliv['email_turned_off'])}</li>"
@@ -549,9 +554,17 @@ def _languages(rows: list[dict]) -> str:
     )
 
 
+def _storyteller(row: dict) -> str:
+    """ "Vikram's parent", with the user_id underneath for the scripts."""
+    return (
+        f"{_e(row.get('label') or row['user_id'])}"
+        f"<div class=id>{_e(row['user_id'])}</div>"
+    )
+
+
 def _families(rows: list[dict]) -> str:
     cols = [
-        ("user_id", "Storyteller", False),
+        ("label", "Storyteller", False),
         ("onboarded_at_ist", "Onboarded", False),
         ("parent_consented", "Parent consent", False),
         ("parent_consent_asks", "Asks", True),
@@ -562,9 +575,10 @@ def _families(rows: list[dict]) -> str:
         ("atoms_total", "Atoms", True),
         ("avg_completeness", "Avg 5W", True),
         ("domains_covered", "Chapters", True),
-        ("cards_delivered", "Cards ✓", True),
-        ("cards_failed", "Cards ✗", True),
-        ("cards_sent_30d", "Conv. cards 30d", True),
+        ("cards_delivered", "Memory cards ✓", True),
+        ("cards_failed", "Memory cards ✗", True),
+        ("cards_sent_30d", "Cards 30d", True),
+        ("cards_unreached_30d", "Reached no one 30d", True),
         ("last_card_sent_at_ist", "Last conv. card", False),
         ("pending_card_status", "Card in progress", False),
         ("cost_30d_inr", "₹ 30d", True),
@@ -591,6 +605,8 @@ def _families(rows: list[dict]) -> str:
             + (
                 _e(_family_number_word(row))
                 if key == "family_number"
+                else _storyteller(row)
+                if key == "label"
                 else _cell(key, row.get(key))
             )
             + "</td>"
@@ -671,7 +687,7 @@ def _attention_items(m: dict) -> list[dict]:
     units = cost["units"]["last_30d"]
     crisis = m["safety"]["crisis_events"]["last_7d"]
     empty = conv["empty_sessions"]["last_7d"]
-    failed = m["memory_cards"]["failed"]["last_7d"]
+    unreached = m["conversation_cards"]["delivery"]["reached_nobody"]["last_7d"]
     wasted = cost["wasted_outbound"]["last_7d"]
     voice = units.get("tts_vendor_fallback_rate")
     retrieval = units.get("embedding_query_fallback_rate")
@@ -715,13 +731,13 @@ def _attention_items(m: dict) -> list[dict]:
             clear=f"empty sessions {_e(empty)}",
         ),
         dict(
-            name="failed memory cards",
-            crossed=_over(failed, FAILED_MEMORY_CARDS_7D_OVER),
+            name="cards that reached no one",
+            crossed=_over(unreached, UNREACHED_CARDS_7D_OVER),
             level="orange",
             link="family",
-            big=_e(failed),
-            line="memory cards failed, 7 days",
-            clear=f"failed memory cards {_e(failed)}",
+            big=_e(unreached),
+            line="cards that reached no one, 7 days · neither WhatsApp nor email",
+            clear=f"cards that reached no one {_e(unreached)}",
         ),
         dict(
             name="wasted outbound",
@@ -1092,7 +1108,7 @@ def _families_compact(rows: list[dict]) -> str:
         "<th class=num>₹/conv 30d</th></tr>"
     )
     body = "".join(
-        f"<tr><td>{_e(r['user_id'])}</td><td>{_family_status(r)}</td>"
+        f"<tr><td>{_storyteller(r)}</td><td>{_family_status(r)}</td>"
         f"<td>{_ist(r.get('last_conversation_at_ist'))}</td>"
         f"<td class=num>{_e(r.get('conversations_7d'))}</td>"
         f"<td class=num>{_e(_toward_10(r))}</td>"
@@ -1102,7 +1118,7 @@ def _families_compact(rows: list[dict]) -> str:
         for r in rows
     )
     items = "".join(
-        f"<li><div class=id>{_e(r['user_id'])}</div>{_family_status(r)}"
+        f"<li>{_storyteller(r)}{_family_status(r)}"
         f"<div class=note>Toward 10: {_e(_toward_10(r))} · last "
         f"{_ist(r.get('last_conversation_at_ist'))}</div></li>"
         for r in rows

@@ -137,6 +137,13 @@ async def _seed(db) -> dict[str, uuid.UUID]:
                 created_at=created,
                 family_confirm_code_hash="0" * 64 if code_expires else None,
                 family_confirm_code_expires_at=code_expires,
+                # The page names a family by its child (family_labels);
+                # c has no child name on file.
+                child_name={
+                    "user_a": "Asha",
+                    "user_b": "Ravi",
+                    "user_excl": "Excluded-Child-Marker",
+                }.get(user_id),
             )
         )
     for user_id, principal, at, email_hash in [
@@ -796,6 +803,7 @@ async def test_families(world):
     c, b, a = rows
     assert a == {
         "user_id": "user_a",
+        "label": "Asha's parent",
         "onboarded_at_ist": "2026-09-01T05:30:00+05:30",
         "parent_consented": True,
         "parent_consent_asks": 1,
@@ -808,6 +816,7 @@ async def test_families(world):
         "domains_covered": "6/8",
         "cards_delivered": 2,
         "cards_failed": 1,
+        "cards_unreached_30d": 0,
         "cards_sent_30d": 0,
         "last_card_sent_at_ist": None,
         "pending_card_status": None,
@@ -821,6 +830,7 @@ async def test_families(world):
     }
     assert b == {
         "user_id": "user_b",
+        "label": "Ravi's parent",
         "onboarded_at_ist": "2026-10-01T05:30:00+05:30",
         "parent_consented": True,
         "parent_consent_asks": 0,
@@ -833,6 +843,7 @@ async def test_families(world):
         "domains_covered": "1/8",
         "cards_delivered": 0,
         "cards_failed": 0,
+        "cards_unreached_30d": 0,
         "cards_sent_30d": 0,
         "last_card_sent_at_ist": None,
         "pending_card_status": None,
@@ -845,6 +856,7 @@ async def test_families(world):
     }
     assert c == {
         "user_id": "user_c",
+        "label": "Family user_c",
         "onboarded_at_ist": "2026-10-10T05:30:00+05:30",
         "parent_consented": False,
         "parent_consent_asks": 2,
@@ -857,6 +869,7 @@ async def test_families(world):
         "domains_covered": "1/8",
         "cards_delivered": 0,
         "cards_failed": 0,
+        "cards_unreached_30d": 0,
         "cards_sent_30d": 0,
         "last_card_sent_at_ist": None,
         "pending_card_status": None,
@@ -931,10 +944,13 @@ async def test_no_personal_data_in_json_or_html(real_db, monkeypatch):
     # Nor any phone number, email hash, or Twilio message SID from the ledger.
     for leaked in ("+9100000", "hdeleted", "SMin1", "SMout1", "SMcard1", "203.0.113.7"):
         assert leaked not in body, leaked
-    # The excluded account is counted, never named.
+    # The excluded account is counted, never named, its child included.
     assert "user_excl" not in body
+    assert "Excluded-Child-Marker" not in body
     # And the page did render the real numbers.
     assert "user_a" in as_html.text and "Katha pilot metrics" in as_html.text
+    # The one name the page shows: the child's, as "<child>'s parent".
+    assert "Asha&#x27;s parent" in as_html.text
 
 
 async def test_metrics_run_inside_a_read_only_transaction(real_db):

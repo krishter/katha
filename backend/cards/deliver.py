@@ -83,6 +83,105 @@ def template_variables(parent_title: str, card: ConversationCard) -> dict:
     return {"2": parent_title, "3": card.call_prompt}
 
 
+def can_email(family) -> bool:
+    """The family has an address and has not turned card emails off."""
+    return bool(family and family.card_email_enabled and family.email)
+
+
+async def send_email_copy(
+    card: ConversationCard,
+    family,
+    parent_title: str,
+    language_name: str,
+    now: datetime,
+) -> bool:
+    """Email the card to the child. Sets the card's email fields (the
+    caller commits) and returns True if SES accepted it. Never raises."""
+    try:
+        png = await asyncio.to_thread(
+            render_conversation_card,
+            hook=card.hook,
+            excerpt=card.excerpt,
+            call_prompt=card.call_prompt,
+            parent_title=parent_title,
+            language_name=language_name,
+            original_quote=card.original_quote,
+            original_quote_gloss=card.original_quote_gloss,
+        )
+        message = email_body.build(
+            card,
+            to=family.email,
+            parent_title=parent_title,
+            language_name=language_name,
+            image_png=png,
+        )
+        card.email_message_id = await send_raw_email_ses(message)
+        # Accepted by SES is not delivered (§8.3); bounces are Q3.
+        card.email_status = "accepted"
+        card.email_sent_at = now
+        await usage.record("ses", "card_email", {"emails": 1})
+        return True
+    except Exception:
+        logger.exception("Email send failed for card %s", card.id)
+        card.email_status = "failed"
+        return False
+
+
+async def after_whatsapp_failed(
+    card: ConversationCard,
+    error_code: Optional[str],
+    db: AsyncSession,
+    now: Optional[datetime] = None,
+) -> str:
+    """
+    Twilio reported that a card's WhatsApp copy did not reach the child
+    (undelivered or failed, often 63049 or 63016). The card was marked
+    sent when WhatsApp accepted it, so without this the child might get
+    nothing and no one would know.
+
+    If the email copy was already accepted, the child has the card and
+    nothing more is done. Otherwise the email is sent now. If it cannot
+    be, the operator is alerted with ids and the error code only, never
+    the card's words. Called once per card: the caller acts only on the
+    first failure Twilio reports. Commits. Returns what happened:
+    "email_already_sent", "emailed", or "nowhere".
+    """
+    now = now or datetime.now(timezone.utc)
+    if card.email_status == "accepted":
+        logger.info(
+            "Card %s: WhatsApp failed (%s); the email copy was already sent",
+            card.id,
+            error_code,
+        )
+        return "email_already_sent"
+
+    profile = (
+        await db.execute(
+            select(UserProfileModel).where(UserProfileModel.user_id == card.user_id)
+        )
+    ).scalar_one_or_none()
+    family = await family_of(card.user_id, db)
+    if profile is not None and can_email(family):
+        parent_title = (family.parent_title if family else None) or profile.name
+        language_name = _language_name(
+            card.source_language or card.readback_language or "en-IN"
+        )
+        if await send_email_copy(card, family, parent_title, language_name, now):
+            await db.commit()
+            logger.info(
+                "Card %s: WhatsApp failed (%s); emailed instead", card.id, error_code
+            )
+            return "emailed"
+    await db.commit()
+    await send_operator_alert(
+        "A card did not reach the child",
+        f"card {card.id} for {card.user_id}: WhatsApp {error_code or 'failed'}, "
+        f"and the email copy could not be sent "
+        f"({'no address or emails off' if not can_email(family) else 'SES failed'}).",
+    )
+    return "nowhere"
+
+
 async def _sent_recently(user_id: str, now: datetime, db: AsyncSession) -> int:
     rows = await db.execute(
         select(ConversationCard.scheduled_for)
@@ -153,34 +252,9 @@ async def deliver(card: ConversationCard, db: AsyncSession, whatsapp, now: datet
             card.wa_error_code = "send_failed"
 
     # Email
-    attempted_email = bool(family and family.card_email_enabled and family.email)
+    attempted_email = can_email(family)
     if attempted_email and card.email_status != "accepted":
-        try:
-            png = await asyncio.to_thread(
-                render_conversation_card,
-                hook=card.hook,
-                excerpt=card.excerpt,
-                call_prompt=card.call_prompt,
-                parent_title=parent_title,
-                language_name=language_name,
-                original_quote=card.original_quote,
-                original_quote_gloss=card.original_quote_gloss,
-            )
-            message = email_body.build(
-                card,
-                to=family.email,
-                parent_title=parent_title,
-                language_name=language_name,
-                image_png=png,
-            )
-            card.email_message_id = await send_raw_email_ses(message)
-            # Accepted by SES is not delivered (§8.3); bounces are Q3.
-            card.email_status = "accepted"
-            card.email_sent_at = now
-            await usage.record("ses", "card_email", {"emails": 1})
-        except Exception:
-            logger.exception("Email send failed for card %s", card.id)
-            card.email_status = "failed"
+        await send_email_copy(card, family, parent_title, language_name, now)
 
     if card.wa_message_sid or card.email_status == "accepted":
         state.transition(card, "sent")

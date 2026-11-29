@@ -121,6 +121,10 @@ def _all_clear() -> dict:
                 "whatsapp_by_country": {},
                 "whatsapp_skipped": {},
                 "whatsapp_stopped": 0,
+                "reached_child": _win(2, 5, 8),
+                "reached_nobody": _win(0, 0, 0),
+                "whatsapp_failed": 0,
+                "whatsapp_failed_email_accepted": 0,
                 "email_accepted": 8,
                 "email_failed": 0,
                 "email_turned_off": 0,
@@ -190,6 +194,7 @@ def _row(**overrides) -> dict:
     """A families[] row for an active, confirmed family."""
     row = {
         "user_id": "user_x",
+        "label": "Asha's parent",
         "onboarded_at_ist": "2026-11-01T10:00:00+05:30",
         "parent_consented": True,
         "parent_consent_asks": 1,
@@ -251,7 +256,12 @@ def test_a_crisis_event_shows_a_red_tile_and_opens_ops():
             lambda m: m["conversations"]["empty_sessions"].update(last_7d=2),
             "engagement",
         ),
-        (lambda m: m["memory_cards"]["failed"].update(last_7d=1), "family"),
+        (
+            lambda m: m["conversation_cards"]["delivery"]["reached_nobody"].update(
+                last_7d=1
+            ),
+            "family",
+        ),
         (
             lambda m: m["cost"]["wasted_outbound"]["last_7d"].update(count=3),
             "cost",
@@ -515,3 +525,23 @@ def test_family_number_counts_each_case_once():
     assert got["waiting_code_live"] + got["waiting_no_live_code"] == (
         got["given"] - got["confirmed"]
     )
+
+
+def test_a_family_reads_as_the_childs_parent_with_its_id_underneath():
+    m = _all_clear()
+    m["families"] = [_row(user_id="user_abc123", label="Asha's parent")]
+    html = metrics_page.render(m)
+    compact = html[html.index("<section id=families>") :]
+    for part in (
+        compact[: compact.index("<ul class=flist>")],
+        compact[compact.index("<ul class=flist>") :],
+    ):
+        assert "Asha&#x27;s parent<div class=id>user_abc123</div>" in part
+
+
+def test_cards_that_reached_no_one_are_shown_and_flagged():
+    m = _all_clear()
+    m["conversation_cards"]["delivery"]["reached_nobody"] = _win(1, 1, 1)
+    html = metrics_page.render(m)
+    assert "reached no one: 1" in html
+    assert "cards that reached no one, 7 days" in html
