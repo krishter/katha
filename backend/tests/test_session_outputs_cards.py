@@ -1,7 +1,8 @@
 """
-After a session: the memory card or a conversation card, never both
-(CONVERSATION_CARDS.md D2, §17 "with the flag off, behaviour matches
-today's, including the memory card").
+After a session: a conversation card draft for a family with cards, and
+nothing for a family without (CONVERSATION_CARDS.md D2). The per-session
+memory card is retired: it reached the child without her agreement, as a
+free-form message Meta rejected outside the child's 24-hour window.
 """
 
 from __future__ import annotations
@@ -19,9 +20,6 @@ def paths():
     with (
         patch.object(orchestrator, "run_post_session", new=AsyncMock()) as post,
         patch.object(
-            orchestrator, "_generate_and_deliver_memory_card", new=AsyncMock()
-        ) as memory_card,
-        patch.object(
             orchestrator.card_writer, "draft_for_session", new=AsyncMock()
         ) as draft,
         patch.object(orchestrator, "get_user_profile", new=AsyncMock()) as profile,
@@ -36,35 +34,38 @@ def paths():
             ),
         ),
     ):
-        yield SimpleNamespace(
-            post=post, memory_card=memory_card, draft=draft, profile=profile
-        )
+        yield SimpleNamespace(post=post, draft=draft, profile=profile)
 
 
-async def test_with_the_switch_off_it_is_todays_path_untouched(paths, monkeypatch):
+def test_the_memory_card_is_gone():
+    assert not hasattr(orchestrator, "_generate_and_deliver_memory_card")
+    assert not hasattr(orchestrator, "save_memory_card")
+    # Nothing in the session path can message the child directly any more.
+    assert not hasattr(orchestrator, "get_whatsapp_adapter")
+
+
+async def test_with_the_switch_off_nothing_is_sent(paths, monkeypatch):
     monkeypatch.setattr("config.settings.CONVERSATION_CARDS_ENABLED", False)
     await orchestrator._produce_session_outputs("s1", "u1", db=object())
     paths.post.assert_awaited_once()
-    paths.memory_card.assert_awaited_once()
     paths.draft.assert_not_awaited()
     # Not even a profile read.
     paths.profile.assert_not_awaited()
 
 
-async def test_a_family_without_cards_keeps_the_memory_card(paths, monkeypatch):
+async def test_a_family_without_cards_is_sent_nothing(paths, monkeypatch):
     monkeypatch.setattr("config.settings.CONVERSATION_CARDS_ENABLED", True)
     paths.profile.return_value = SimpleNamespace(conversation_cards_enabled=False)
     await orchestrator._produce_session_outputs("s1", "u1", db=object())
-    paths.memory_card.assert_awaited_once()
+    paths.post.assert_awaited_once()
     paths.draft.assert_not_awaited()
 
 
-async def test_a_family_with_cards_gets_a_draft_instead(paths, monkeypatch):
+async def test_a_family_with_cards_gets_a_draft(paths, monkeypatch):
     monkeypatch.setattr("config.settings.CONVERSATION_CARDS_ENABLED", True)
     paths.profile.return_value = SimpleNamespace(conversation_cards_enabled=True)
     await orchestrator._produce_session_outputs("s1", "u1", db=object())
     paths.draft.assert_awaited_once()
-    paths.memory_card.assert_not_awaited()
     # Entity extraction still runs first.
     paths.post.assert_awaited_once()
 
@@ -73,7 +74,6 @@ async def test_not_knowing_sends_nothing(paths, monkeypatch):
     monkeypatch.setattr("config.settings.CONVERSATION_CARDS_ENABLED", True)
     paths.profile.side_effect = RuntimeError("db down")
     await orchestrator._produce_session_outputs("s1", "u1", db=object())
-    paths.memory_card.assert_not_awaited()
     paths.draft.assert_not_awaited()
 
 
@@ -136,5 +136,4 @@ async def test_nothing_is_made_once_she_has_said_stop(paths, monkeypatch, status
     ):
         await orchestrator._produce_session_outputs("s1", "u1", db=object())
     paths.post.assert_not_awaited()
-    paths.memory_card.assert_not_awaited()
     paths.draft.assert_not_awaited()

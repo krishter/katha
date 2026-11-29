@@ -50,11 +50,8 @@ export default function PrivacyPage() {
           Transcripts and the details drawn from them are used to keep your
           parent&apos;s stories, make cards, and let Katha remember what she
           has told it from one conversation to the next. Story summaries are
-          shown to you on the family dashboard. Families set up from October
-          2026 get conversation cards, described below; families set up
-          before then may instead get a memory card after each conversation,
-          a quote from it sent to your WhatsApp number once you have
-          confirmed it.
+          shown to you on the family dashboard. Cards reach you only as
+          conversation cards, described below.
         </p>
         <p className="mt-2 text-sm">
           If your parent asks for something to stay private, or not to be

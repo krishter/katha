@@ -38,17 +38,8 @@ class Settings(BaseSettings):
     # real approved template. Set them in .env — see .env.example.
     TWILIO_TEMPLATE_SESSION_OPEN: str = ""
     TWILIO_TEMPLATE_FOLLOWUP: str = ""
-    # The memory-card template is not optional in production. The adult
-    # child never messages Katha's number, so no 24-hour customer-service
-    # window is ever open for them, and a free-form media message is
-    # accepted by Twilio and then rejected by Meta with 63016 — silently,
-    # since the rejection arrives out of band.
-    #
-    # The registered template must use this variable mapping, which
-    # orchestrator._generate_and_deliver_memory_card relies on:
-    #   {{1}}  media — the card image URL (injected by the adapter)
-    #   {{2}}  the parent's name
-    #   {{3}}  the life domain the memory came from
+    # Retired with the memory card (nothing reads it). Kept so an existing
+    # .env that still sets it boots: settings refuse unknown keys.
     TWILIO_TEMPLATE_MEMORY_CARD: str = ""
     # The host baked into that template's media URL.
     #
@@ -207,8 +198,9 @@ class Settings(BaseSettings):
     # and rehearsal users. The page reports how many, never which.
     METRICS_EXCLUDED_USER_IDS: str = ""
 
-    # Conversation cards (docs/specs/CONVERSATION_CARDS.md). Off: nothing
-    # about a session changes, the per-session memory card included. On:
+    # Conversation cards (docs/specs/CONVERSATION_CARDS.md), the only thing
+    # a session sends the child (the memory card is retired). Off: nothing
+    # is sent after a session. On:
     # cards run only for parents whose profile has
     # conversation_cards_enabled, which scripts/cards.py turns on one
     # family at a time.
@@ -216,8 +208,8 @@ class Settings(BaseSettings):
     # Every family set up from now on gets cards switched on at onboarding
     # (owner's decision, 2026-10-21); the form asks what the child calls
     # her, their timezone and usual call times. Families set up before are
-    # untouched: scripts/cards.py turns them on. False puts new families
-    # back on the memory card; the privacy page (frontend/app/privacy) says
+    # untouched: scripts/cards.py turns them on. False leaves new families
+    # with nothing sent after a session; the privacy page (frontend/app/privacy) says
     # new families get conversation cards, so change it with this. Needs
     # CONVERSATION_CARDS_ENABLED on, and ADMIN_API_TOKEN for card review.
     CONVERSATION_CARDS_FOR_NEW_FAMILIES: bool = True
@@ -343,12 +335,6 @@ def validate_production_config(s: Settings = settings) -> None:
             "COOKIE_DOMAIN is empty — the session cookie would be host-only, "
             "so a cookie set on api. is invisible to app. and every family "
             "is locked out of the dashboard permanently"
-        )
-    if s.TWILIO_TEMPLATE_MEMORY_CARD and not s.TWILIO_TEMPLATE_MEDIA_HOST:
-        problems.append(
-            "TWILIO_TEMPLATE_MEMORY_CARD is set but TWILIO_TEMPLATE_MEDIA_HOST "
-            "is empty — the card's media URL is assembled by the approved "
-            "template from that host, so without it no card can be sent"
         )
     if s.TWILIO_TEMPLATE_CONVERSATION_CARD and not s.TWILIO_TEMPLATE_MEDIA_HOST:
         problems.append(
