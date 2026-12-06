@@ -134,6 +134,7 @@ async def chat(
     purpose: str,
     effort: str | None = None,
     cache_system_prefix: str | None = None,
+    timeout: float | None = None,
 ) -> LLMResponse:
     """
     Send messages to Claude and return the response.
@@ -145,6 +146,8 @@ async def chat(
     `purpose` is what the call is for — dialogue, extraction,
     extraction_retry, entities, consolidation or eval — and becomes the
     operation on its api_usage row.
+
+    `timeout`, when given, replaces the client's 20 seconds for this call.
 
     `cache_system_prefix`, when given, is the stable start of the system
     prompt, and `system` is the per-turn rest; see _system_field.
@@ -164,6 +167,10 @@ async def chat(
         "max_tokens": max_tokens,
         "messages": user_messages,
     }
+    if timeout is not None:
+        # For work off the critical path whose replies are long (the story
+        # pass): the 20 seconds suit a live reply, not a whole session.
+        kwargs["timeout"] = timeout
     if _legacy_sampling(model):
         kwargs["temperature"] = 0.7
     kwargs.update(_thinking_and_effort(model, effort))
