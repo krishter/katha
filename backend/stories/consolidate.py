@@ -157,6 +157,18 @@ async def _history(turn_ids: set[str], db: AsyncSession) -> list[dict]:
     return [_turn_dict(turn, number) for turn, number in rows.all()]
 
 
+async def _already_told(user_id: str, turn_ids: set[str], db: AsyncSession) -> bool:
+    """Has a pass over this session already placed any of its turns in a
+    thread or Story? Decided by the session's own turns, not its number:
+    numbers repeat (an abandoned session and the next one can share one),
+    so matching on the number skipped every later session that shared it."""
+    # Imported here: stories.correction imports this module.
+    from stories.correction import source_turn_ids
+
+    rows = await db.execute(select(Story).where(Story.user_id == user_id))
+    return any(source_turn_ids(story) & turn_ids for story in rows.scalars())
+
+
 async def consolidate_for_session(
     session_id: str, user_id: str, db: AsyncSession, *, backfill: bool = False
 ) -> Outcome:
@@ -189,22 +201,13 @@ async def _consolidate(
     if session is None or session.user_id != user_id:
         return Outcome("no_session")
 
-    # Both close paths can reach a session's outputs; a second pass over the
-    # same session would make its incidents twice.
-    already = (
-        await db.execute(
-            select(Story.id)
-            .where(Story.user_id == user_id)
-            .where(Story.sessions_seen.contains([session.session_number]))
-            .limit(1)
-        )
-    ).scalar_one_or_none()
-    if already is not None:
-        return Outcome("already_done")
-
     turns, atoms = await _session_material(session, db)
     if not turns:
         return Outcome("nothing_readable")
+    # Both close paths can reach a session's outputs; a second pass over the
+    # same session would make its incidents twice.
+    if await _already_told(user_id, {t["id"] for t in turns}, db):
+        return Outcome("already_done")
 
     rows = await store.open_threads(user_id, db)
     by_id = {str(r.id): r for r in rows}
