@@ -250,6 +250,41 @@ async def test_the_same_session_is_never_consolidated_twice(real_db):
     assert len(await _stories(real_db, user_id)) == 1
 
 
+async def test_a_later_session_with_the_same_number_is_still_read(real_db):
+    # Session numbers repeat: an abandoned session and the next one can
+    # share a number. The second must still be read, not taken as done.
+    user_id = await seed_family(real_db)
+    s, model = await _one_story_session(real_db, user_id)
+    await _run(real_db, user_id, s.session, model)
+    later = await seed_session(
+        real_db, user_id, 1, [("Years later we went back to the river.", False)]
+    )
+    (atom,) = later.atoms
+    model = ScriptedModel(
+        [
+            {
+                "incidents": [
+                    {
+                        "working_title": "Going back",
+                        "atom_ids": [str(atom.id)],
+                        "extends_thread_id": None,
+                        "domain": "childhood",
+                        "when_approx": "years later",
+                        "arc": _arc(setting=[later.turns[0].id]),
+                    }
+                ],
+                "unassigned_atom_ids": [],
+            }
+        ],
+        cited=[],
+    )
+
+    outcome = await _run(real_db, user_id, later.session, model)
+
+    assert outcome.result == "done" and outcome.new_threads == 1
+    assert len(await _stories(real_db, user_id)) == 2
+
+
 async def test_with_her_switch_off_nothing_runs(real_db):
     user_id = await seed_family(real_db, enabled=False)
     s, _ = await _one_story_session(real_db, user_id)
