@@ -232,6 +232,9 @@ class Settings(BaseSettings):
     # setting for the Haiku trial; compose, fidelity and read-back do not.
     LLM_STORY_GROUP_MODEL: str = "claude-sonnet-4-6"
     LLM_STORY_MODEL: str = "claude-sonnet-4-6"
+    # Seconds per story-pass model call. Grouping a long session took more
+    # than the 20 live replies get, and a timed-out pass made no story.
+    LLM_STORY_TIMEOUT_S: float = 120.0
     # Where "a card is waiting for review" and "she said never share"
     # alerts go. Empty: logged only.
     OPERATOR_EMAIL: str = ""

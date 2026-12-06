@@ -72,6 +72,7 @@ async def _call_llm(prompt: str, *, step: str, max_tokens: int):
         max_tokens=max_tokens,
         model=_model_for(step),
         purpose=f"story_{step}",
+        timeout=settings.LLM_STORY_TIMEOUT_S,
     )
     if getattr(response, "stop_reason", None) == "max_tokens":
         logger.warning("story_%s reply was cut off at %d tokens", step, max_tokens)

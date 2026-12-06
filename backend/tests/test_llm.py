@@ -410,3 +410,42 @@ def test_new_model_kwargs_are_accepted_by_the_installed_sdk():
     )
     unknown = [k for k in kwargs if k not in sig.parameters]
     assert not unknown, unknown
+
+
+async def test_a_live_reply_keeps_the_clients_time_limit():
+    mock_client = _mock_client(response=_make_mock_response())
+
+    with patch("adapters.llm._client", mock_client):
+        await chat(
+            [Message(role="user", content="Hello")],
+            model="claude-sonnet-4-6",
+            purpose="dialogue",
+        )
+
+    assert "timeout" not in mock_client.messages.create.call_args.kwargs
+
+
+async def test_a_call_can_ask_for_longer():
+    mock_client = _mock_client(response=_make_mock_response())
+
+    with patch("adapters.llm._client", mock_client):
+        await chat(
+            [Message(role="user", content="Hello")],
+            model="claude-sonnet-4-6",
+            purpose="story_group",
+            timeout=120.0,
+        )
+
+    assert mock_client.messages.create.call_args.kwargs["timeout"] == 120.0
+
+
+async def test_the_story_pass_asks_for_its_own_time_limit(monkeypatch):
+    from stories import consolidate
+
+    monkeypatch.setattr("config.settings.LLM_STORY_TIMEOUT_S", 90.0)
+    mock_client = _mock_client(response=_make_mock_response(text="{}"))
+
+    with patch("adapters.llm._client", mock_client):
+        await consolidate._call_llm("prompt", step="group", max_tokens=100)
+
+    assert mock_client.messages.create.call_args.kwargs["timeout"] == 90.0
