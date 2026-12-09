@@ -75,10 +75,15 @@ _PURPOSE = "parent_answer_classify"
 _GUIDE: dict[str, str] = {
     OFFER: """Katha offered to read her something it wrote from her stories.
 - "yes": she clearly wants to hear it now ("yes, read it", "haan, sunao",
-  "சரி, படிங்க").
+  "சரி, படிங்க"). A short agreement on its own, as the whole reply, is also
+  "yes": "ok", "okay", "theek hai", "haan ji" (Hindi), "ho", "बरं"
+  (Marathi), "haa", "ભલે" (Gujarati), "sari", "சரி", "ம்" (Tamil),
+  "sari", "ശരി", "ഉം", "ആ" (Malayalam), "sare", "సరే" (Telugu). Saying yes
+  here only means Katha reads it to her; nothing is sent.
 - "not_now": she declines or defers ("later", "not today", "abhi nahi").
 - "other": anything else — she carries on with a story, changes the
-  subject, answers something different, or it is unclear.""",
+  subject, answers something different, or it is unclear. An "ok" that
+  leads into something else ("ok, so my father…") is "other".""",
     READBACK: """Katha read her a short card it wrote from her stories and asked
 whether to send it to her child.
 - "approve": she clearly agrees to sending THIS card ("yes, send it",

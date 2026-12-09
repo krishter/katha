@@ -360,9 +360,11 @@ async def test_with_a_story_and_a_card_waiting_one_ask_the_older(real_db, older)
         p, {p.offered}, session_id=f.session_id, user_id=f.user_id, db=real_db
     )
     # The session's one ask is made: nothing else is offered this session.
+    # An unclear answer may only bring the same one back, in plain words.
     with labels(("other", "")):
         again = await plan(real_db, f, "അങ്ങനെ ഒരു ദിവസം...")
-    assert again.offered is None
+    assert (again.offered, again.offered_ref) == (p.offered, p.offered_ref)
+    assert again.reask
 
 
 async def test_mid_story_nothing_is_offered(real_db):
@@ -410,6 +412,45 @@ async def test_any_other_answer_shows_the_family_nothing(real_db, label):
     assert (await export_data(current_user={"user_id": f.user_id}, db=real_db))[
         "first_person_stories"
     ] == []
+
+
+async def test_an_unclear_answer_to_the_offer_is_asked_again(real_db):
+    f = await seed(real_db)
+    story_id = await waiting_story(real_db, f)
+    p = await plan(real_db, f)
+    await asks.after_dialogue(
+        p, {p.offered}, session_id=f.session_id, user_id=f.user_id, db=real_db
+    )
+
+    with labels(("other", "")):
+        again = await plan(real_db, f, "ഉം")
+    assert again.outcome == "story_offer_other"
+    assert (again.offered, again.offered_ref, again.reask) == (
+        asks.STORY_READBACK_OFFER,
+        story_id,
+        True,
+    )
+    assert "never say there is no such thing" in again.layer4[0]
+    await asks.after_dialogue(
+        again, {again.offered}, session_id=f.session_id, user_id=f.user_id, db=real_db
+    )
+    assert (await get(real_db, Story, story_id)).readback_offers == 1
+
+    with labels(("yes", "ശരി")):
+        read = await plan(real_db, f, "ശരി")
+    assert read.readback_text and read.readback_story_id == story_id
+
+
+async def test_an_unclear_answer_to_the_read_back_is_asked_again(real_db):
+    f = await seed(real_db)
+    story_id = await waiting_story(real_db, f)
+    await offered_and_heard(real_db, f, story_id)
+
+    p, _ = await answer(real_db, f, "unclear")
+    assert (p.offered, p.reask) == (asks.STORY_READBACK, True)
+    assert "Anand" in p.layer4[0]
+    story = await get(real_db, Story, story_id)
+    assert story.approval_status == "pending"
 
 
 async def test_saying_no_to_hearing_it_keeps_it_waiting(real_db):
