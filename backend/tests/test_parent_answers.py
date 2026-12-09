@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from core import parent_answers
-from core.parent_answers import OFFER, READBACK, SHARE, classify
+from core.parent_answers import OFFER, READBACK, SHARE, build_prompt, classify
 
 QUESTION = "Shall I send this to Priya?"
 
@@ -127,3 +127,16 @@ async def test_classifiers_ask_for_low_effort_and_leave_headroom():
     for call in chat.await_args_list:
         assert call.kwargs["effort"] == settings.LLM_CLASSIFIER_EFFORT == "low"
         assert call.kwargs["max_tokens"] >= 1024
+
+
+def test_a_bare_ok_to_the_offer_is_a_yes_in_every_pilot_language():
+    """Hearing the card only reads it to her; a short agreement is a yes."""
+    prompt = build_prompt(OFFER, "Shall I read it to you?", "ശരി")
+    for word in ("okay", "theek hai", "बरं", "ભલે", "சரி", "ശരി", "ഉം", "సరే"):
+        assert word in prompt
+    assert "nothing is sent" in prompt
+    # The send question stays strict.
+    assert (
+        "ശരി"
+        not in build_prompt(READBACK, "Shall I send this?", "x").split("HER REPLY")[0]
+    )

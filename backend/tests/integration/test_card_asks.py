@@ -347,6 +347,101 @@ async def test_three_offers_without_an_answer_expire_the_card(real_db):
     assert (await get(real_db, ConversationCard, card_id)).status == "expired"
 
 
+# ── an unclear answer: never disown the card, ask once more ──────────────────
+
+
+async def pending_offer(db, session_id, user_id, card_id, kind="readback_offer"):
+    session = await get(db, Session, uuid.UUID(session_id))
+    session.pending_ask, session.pending_ask_ref = kind, card_id
+    session.ask_made = True
+    await db.commit()
+
+
+async def test_an_unclear_yes_to_the_offer_is_asked_again_not_disowned(real_db):
+    user_id, session_id = await seed(real_db)
+    card_id = await waiting_card(real_db, user_id, offers=1)
+    await pending_offer(real_db, session_id, user_id, card_id)
+
+    with labels(("other", "")):
+        p = await plan(real_db, session_id, user_id, "Okay")
+    assert p.readback_text is None and p.outcome == "offer_other"
+    assert (p.offered, p.offered_ref, p.reask) == (asks.READBACK_OFFER, card_id, True)
+    assert "never say there is no such thing" in p.layer4[0]
+    assert "yes or no" in p.layer4[0]
+    await asks.after_dialogue(
+        p, {"readback_offer"}, session_id=session_id, user_id=user_id, db=real_db
+    )
+    session = await get(real_db, Session, uuid.UUID(session_id))
+    assert (session.pending_ask, session.pending_ask_ref) == ("readback_offer", card_id)
+    # The same offer in plain words, not a new one.
+    assert (await get(real_db, ConversationCard, card_id)).readback_offers == 1
+
+    with labels(("yes", "yes")):
+        read = await plan(real_db, session_id, user_id, "yes")
+    assert read.readback_text == READBACK
+
+
+async def test_unclear_twice_in_a_row_is_left_for_another_day(real_db):
+    user_id, session_id = await seed(real_db)
+    card_id = await waiting_card(real_db, user_id, offers=3)
+    await pending_offer(real_db, session_id, user_id, card_id)
+    with labels(("other", "")):
+        p = await plan(real_db, session_id, user_id, "Hmm")
+    # The third offer, unclear: asked again rather than expired.
+    assert p.reask and (await get(real_db, ConversationCard, card_id)).status == (
+        "awaiting_parent"
+    )
+    await asks.after_dialogue(
+        p, {"readback_offer"}, session_id=session_id, user_id=user_id, db=real_db
+    )
+
+    with labels(("other", "")):
+        again = await plan(real_db, session_id, user_id, "Hmm")
+    assert again.offered is None and not again.reask
+    assert "never say there is no such thing" in again.layer4[0]
+    assert "Do not ask about it again today" in again.layer4[0]
+    assert (await get(real_db, ConversationCard, card_id)).status == "expired"
+
+
+async def test_an_unclear_answer_to_the_read_back_is_asked_again(real_db):
+    user_id, session_id = await seed(real_db)
+    card_id = await waiting_card(real_db, user_id, offers=3)
+    await pending_offer(real_db, session_id, user_id, card_id, kind="readback")
+
+    with labels(("unclear", "")):
+        p = await plan(real_db, session_id, user_id, "Sari")
+    assert (p.offered, p.reask, p.outcome) == (asks.READBACK, True, "readback_unclear")
+    assert "Priya" in p.layer4[0] and "never say there is no such thing" in p.layer4[0]
+    card = await get(real_db, ConversationCard, card_id)
+    assert card.status == "awaiting_parent" and card.readback_offers == 3
+    await asks.after_dialogue(
+        p, {"readback"}, session_id=session_id, user_id=user_id, db=real_db
+    )
+
+    with labels(("approve", "anuppunga")):
+        answer = await plan(real_db, session_id, user_id, "Aamaa, anuppunga")
+    turn_id = await a_turn(real_db, session_id, user_id)
+    await asks.after_turn_saved(
+        answer, turn_id, session_id=session_id, user_id=user_id, db=real_db
+    )
+    card = await get(real_db, ConversationCard, card_id)
+    assert card.status == "scheduled" and card.approved_hash == card.readback_hash
+
+
+async def test_a_reask_the_model_did_not_make_leaves_nothing_pending(real_db):
+    user_id, session_id = await seed(real_db)
+    card_id = await waiting_card(real_db, user_id, offers=1)
+    await pending_offer(real_db, session_id, user_id, card_id)
+    with labels(("other", "")):
+        p = await plan(real_db, session_id, user_id, "Before that, my sister…")
+    await asks.after_dialogue(
+        p, set(), session_id=session_id, user_id=user_id, db=real_db
+    )
+    session = await get(real_db, Session, uuid.UUID(session_id))
+    assert session.pending_ask is None
+    assert (await get(real_db, ConversationCard, card_id)).status == "awaiting_parent"
+
+
 # ── child questions and reactions (§10.3) ────────────────────────────────────
 
 

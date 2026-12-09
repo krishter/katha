@@ -77,6 +77,11 @@ ASK_KINDS = (
 )
 
 MAX_READBACK_OFFERS = 3  # D9
+# Her answer to these came out unclear. Katha asks once more in plain
+# words, in the same session, but never twice in a row.
+UNCLEAR_OUTCOMES = frozenset(
+    {"offer_other", "readback_unclear", "story_offer_other", "story_readback_unclear"}
+)
 MAX_QUESTION_OFFERS = 3  # the same for a sensitive question (§6c)
 QUESTION_EXPIRY = timedelta(days=21)  # §10.2
 FIRST_SHARE_SESSION = 2  # §5.1: session 1 is for trust
@@ -110,6 +115,9 @@ class TurnPlan:
     answered_story_id: Optional[uuid.UUID] = None
     correction_story_id: Optional[uuid.UUID] = None
     share_decision: Optional[str] = None
+    # The ask this turn carries is a plain re-ask after an unclear answer:
+    # it is not a new offer and does not count towards the three.
+    reask: bool = False
     # How her answer came out ("readback_approve", "share_no", ...).
     outcome: Optional[str] = None
 
@@ -156,6 +164,35 @@ def _names(family, profile) -> tuple[str, str]:
 # ── her answer to the last ask ───────────────────────────────────────────────
 
 
+def _unclear(plan: TurnPlan, kind: str, ref, what: str, question: str, reask: bool):
+    """Her answer to an offer or a read-back could not be read as a clear
+    answer. Katha must never cover for that by saying the card or Story
+    does not exist; it asks once more in plain words, or, if it already
+    has, leaves it for another day."""
+    line = (
+        f"You asked the user about {what}. It exists and is waiting for them: "
+        "never say there is no such thing, that there is nothing, or that you "
+        "made a mistake. Their reply was not a clear answer."
+    )
+    if reask:
+        plan.offered = kind
+        plan.offered_ref = ref
+        plan.reask = True
+        plan.tag_kinds.append(kind)
+        line += (
+            " If they have moved on to telling you something, carry on with "
+            "that and do not ask now. Otherwise ask once more, in a few plain "
+            f"words in their language, {question} Make it the only question in "
+            f"this reply. If you ask, add {kind} to the <asked> tag."
+        )
+    else:
+        line += (
+            " Do not ask about it again today; carry on with the conversation. "
+            "If they ask about it, say you will come back to it another day."
+        )
+    plan.layer4.append(line)
+
+
 async def _answer_share(profile, transcript, child, plan: TurnPlan) -> None:
     result = await parent_answers.classify(
         parent_answers.SHARE,
@@ -186,7 +223,9 @@ async def _answer_share(profile, transcript, child, plan: TurnPlan) -> None:
         plan.outcome = "share_unclear"
 
 
-async def _answer_offer(card, transcript, child, plan: TurnPlan, db) -> None:
+async def _answer_offer(
+    card, transcript, child, plan: TurnPlan, db, may_reask: bool = False
+) -> None:
     result = await parent_answers.classify(
         parent_answers.OFFER,
         f"I've written something from what you told me, to send to {child}. "
@@ -206,11 +245,25 @@ async def _answer_offer(card, transcript, child, plan: TurnPlan, db) -> None:
         )
     else:
         plan.outcome = "offer_other"
+        if card is not None and card.status == "awaiting_parent":
+            _unclear(
+                plan,
+                READBACK_OFFER,
+                card.id,
+                f"reading them something you wrote from what they told you, to "
+                f"send to {child}",
+                "whether they would like you to read it to them now: yes or no.",
+                may_reask,
+            )
+            if may_reask:
+                return
     if card is not None:
         _expire_if_done(card)
 
 
-async def _answer_readback(card, transcript, child, plan: TurnPlan) -> None:
+async def _answer_readback(
+    card, transcript, child, plan: TurnPlan, may_reask: bool = False
+) -> None:
     if card is None or card.status != "awaiting_parent":
         return
     result = await parent_answers.classify(
@@ -251,7 +304,17 @@ async def _answer_readback(card, transcript, child, plan: TurnPlan) -> None:
         )
         _expire_if_done(card)
     else:
-        _expire_if_done(card)
+        _unclear(
+            plan,
+            READBACK,
+            card.id,
+            f"sending to {child} the card you just read them",
+            f"whether you should send it to {child}: yes, or would they like "
+            "to change something, or keep it just between the two of you.",
+            may_reask,
+        )
+        if not may_reask:
+            _expire_if_done(card)
 
 
 def _expire_if_done(card: ConversationCard) -> None:
@@ -264,7 +327,9 @@ def _expire_if_done(card: ConversationCard) -> None:
         logger.info("Card %s expired after %d offers", card.id, card.readback_offers)
 
 
-async def _answer_story_offer(story, transcript, child, plan: TurnPlan) -> None:
+async def _answer_story_offer(
+    story, transcript, child, plan: TurnPlan, may_reask: bool = False
+) -> None:
     label = await story_asks.classify_offer(transcript, child)
     if label == "yes" and story_asks.readable(story):
         plan.readback_text = story.readback_text
@@ -279,9 +344,21 @@ async def _answer_story_offer(story, transcript, child, plan: TurnPlan) -> None:
         )
     else:
         plan.outcome = "story_offer_other"
+        if story_asks.readable(story):
+            _unclear(
+                plan,
+                STORY_READBACK_OFFER,
+                story.id,
+                f'reading them their story about "{story.title}", written down '
+                f"as they told it, to share with {child}",
+                "whether they would like you to read it to them now: yes or no.",
+                may_reask,
+            )
 
 
-async def _answer_story_readback(story, transcript, child, plan: TurnPlan) -> None:
+async def _answer_story_readback(
+    story, transcript, child, plan: TurnPlan, may_reask: bool = False
+) -> None:
     if not story_asks.readable(story):
         return
     label = await story_asks.classify_readback(transcript, child)
@@ -318,6 +395,16 @@ async def _answer_story_readback(story, transcript, child, plan: TurnPlan) -> No
         plan.layer4.append(
             "The user wants to decide about the story later. Say that is fine "
             "in a few words and carry on."
+        )
+    elif label == "unclear":
+        _unclear(
+            plan,
+            STORY_READBACK,
+            story.id,
+            f"sharing with {child} the story you just read them",
+            f"whether you may share it with {child}: yes, or would they like to "
+            "change something, or keep it just between the two of you.",
+            may_reask,
         )
 
 
@@ -513,6 +600,8 @@ async def before_dialogue(
     now = datetime.now(timezone.utc)
 
     pending, ref = session.pending_ask, session.pending_ask_ref
+    # One plain re-ask after an unclear answer, never two in a row.
+    may_reask = session.ask_outcome not in UNCLEAR_OUTCOMES
     if pending:
         session.pending_ask = None
         session.pending_ask_ref = None
@@ -525,19 +614,19 @@ async def before_dialogue(
         if pending == SHARE:
             await _answer_share(profile, transcript, child, plan)
         elif pending == READBACK_OFFER:
-            await _answer_offer(card, transcript, child, plan, db)
+            await _answer_offer(card, transcript, child, plan, db, may_reask)
             if plan.readback_text:
                 session.pending_ask = READBACK
                 session.pending_ask_ref = card.id
         elif pending == READBACK:
-            await _answer_readback(card, transcript, child, plan)
+            await _answer_readback(card, transcript, child, plan, may_reask)
         elif pending == STORY_READBACK_OFFER:
-            await _answer_story_offer(story, transcript, child, plan)
+            await _answer_story_offer(story, transcript, child, plan, may_reask)
             if plan.readback_text:
                 session.pending_ask = STORY_READBACK
                 session.pending_ask_ref = story.id
         elif pending == STORY_READBACK:
-            await _answer_story_readback(story, transcript, child, plan)
+            await _answer_story_readback(story, transcript, child, plan, may_reask)
         elif pending == RETELL_OFFER:
             kind, item = await _retell_item(ref, db)
             await _answer_retell_offer(kind, item, transcript, plan, db)
@@ -832,6 +921,8 @@ async def after_dialogue(
         if plan.offered == SHARE:
             profile = await _profile(user_id, db)
             profile.share_preference_asks = (profile.share_preference_asks or 0) + 1
+        elif plan.reask:
+            pass  # the same offer asked again in plain words, not a new one
         elif plan.offered == READBACK_OFFER:
             card = await _card(plan.offered_ref, db)
             if card is not None:
