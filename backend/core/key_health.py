@@ -21,6 +21,11 @@ key, and emails the operator when one goes wrong:
 Plus the **renew-by date** the operator writes in KEY_RENEW_BY, for a
 balance, a free tier or a rotation that runs out on a known day.
 
+A refusal with HTTP 402 (out of credit, as Sarvam's insufficient_quota_error
+on 2026-12-12) is emailed at once, at most hourly: every family's turns
+fail until it is topped up. Sarvam has no API to read the balance, so
+this is the earliest signal there is; its auto-recharge is the prevention.
+
 Nothing here shows a key: only its last four characters. Nothing here is
 about a family.
 """
@@ -42,6 +47,11 @@ LEDGER_LOOKBACK = timedelta(days=60)
 PROBE_TIMEOUT_SECONDS = 8.0
 # A provider says the key itself, or the account behind it, is refused.
 REFUSED_STATUSES = frozenset({401, 402, 403})
+# 402: the account behind the key has run out of credit (Sarvam's
+# insufficient_quota_error). Every family's turns fail until it is topped
+# up, so the operator is told at once, not at the next hourly check.
+OUT_OF_CREDIT = "402"
+OUT_OF_CREDIT_ALERT_EVERY = timedelta(hours=1)
 
 OK, WARN, BAD = "ok", "warn", "bad"
 
@@ -158,6 +168,45 @@ def failed(name: str, status) -> None:
     if not status.isdigit():
         return  # a network problem, not the provider answering
     _failures[name] = Failure(datetime.now(timezone.utc), status)
+    if status == OUT_OF_CREDIT:
+        _alert_out_of_credit(name)
+
+
+_pending_alerts: set[asyncio.Task] = set()
+
+
+def _alert_out_of_credit(name: str) -> None:
+    """Start the out-of-credit email without making the failing call wait
+    for it. Never raises."""
+    try:
+        task = asyncio.get_running_loop().create_task(out_of_credit(name))
+    except RuntimeError:
+        logger.warning("%s is out of credit (no event loop to alert from)", name)
+        return
+    _pending_alerts.add(task)  # held until done, so it is not collected
+    task.add_done_callback(_pending_alerts.discard)
+
+
+async def out_of_credit(name: str) -> bool:
+    """Email the operator that a provider account has run out of credit.
+    At most once an hour per provider. Returns whether it was sent."""
+    from core import alerts
+
+    label = next((k.label for k in KEYS if k.name == name), name)
+    logger.error("%s refused a call with HTTP 402: out of credit", label)
+    return await alerts.send(
+        f"Out of credit: {label}. Top up now",
+        f"{label} refused a call with HTTP 402 (out of credit) at "
+        f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC.\n\n"
+        "Until the account is topped up, every family's turns that need it "
+        "fail: parents hear a pre-recorded apology instead of a "
+        "conversation, or get a text instead of a voice note. It recovers "
+        "on its own once topped up; no deploy is needed.\n\n"
+        "Sarvam: dashboard.sarvam.ai, Settings, Billing. Turning on "
+        "auto-recharge there stops this happening again.",
+        key=f"out-of-credit:{name}",
+        every=OUT_OF_CREDIT_ALERT_EVERY,
+    )
 
 
 def status_of(exc: BaseException) -> str:
