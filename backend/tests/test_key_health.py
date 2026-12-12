@@ -199,3 +199,50 @@ def test_page_shows_the_keys_section():
     html = metrics_page._api_keys([row])
     assert "Check soon" in html and "…9876" in html and "balance 12.50 USD" in html
     assert "2026-11-30" in html
+
+
+async def test_out_of_credit_alerts_at_once_and_still_marks_the_key_red(
+    keys, monkeypatch
+):
+    """Sarvam's insufficient_quota_error (HTTP 402): the operator is told
+    straight away, not at the next hourly key check."""
+    import asyncio
+
+    from core import alerts
+
+    key_health.reset_failures()
+    sent = AsyncMock(return_value=True)
+    monkeypatch.setattr(alerts, "send", sent)
+
+    key_health.failed("sarvam", 402)
+    await asyncio.gather(*key_health._pending_alerts)
+
+    sent.assert_awaited_once()
+    subject, body = sent.await_args.args
+    assert subject == "Out of credit: Sarvam (listening, backup voice). Top up now"
+    assert "auto-recharge" in body and "sarvam-test" not in body
+    assert sent.await_args.kwargs == {
+        "key": "out-of-credit:sarvam",
+        "every": key_health.OUT_OF_CREDIT_ALERT_EVERY,
+    }
+    _probes(monkeypatch, {})
+    rows = _by_name(await key_health.report(_db(), now=NOW))
+    assert rows["sarvam"].state == key_health.BAD
+
+
+async def test_other_refusals_wait_for_the_hourly_check(keys, monkeypatch):
+    from core import alerts
+
+    key_health.reset_failures()
+    sent = AsyncMock(return_value=True)
+    monkeypatch.setattr(alerts, "send", sent)
+    for status in (401, 403, 429, 500):
+        key_health.failed("sarvam", status)
+    assert not key_health._pending_alerts
+    sent.assert_not_awaited()
+
+
+def test_out_of_credit_outside_an_event_loop_does_not_raise():
+    key_health.reset_failures()
+    key_health.failed("sarvam", 402)  # no running loop: logged, not raised
+    assert key_health._failures["sarvam"].status == "402"
