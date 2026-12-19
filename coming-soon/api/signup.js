@@ -22,6 +22,17 @@ const ALLOWED_ORIGINS = new Set(['https://katha.life', 'https://www.katha.life']
 const EMAIL = /^[^\s@]{1,64}@[^\s@]+\.[^\s@]{2,}$/;
 const DEFAULT_CAP = 10;
 
+// katha.life, or the deployment's own host, so a Vercel preview can be tested end to end.
+function allowedOrigin(request) {
+  const origin = request.headers.get('origin') || '';
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  try {
+    return origin !== '' && origin === new URL(request.url).origin;
+  } catch {
+    return false;
+  }
+}
+
 export async function readSignup(request) {
   const type = request.headers.get('content-type') || '';
   let body = {};
@@ -100,7 +111,7 @@ export async function queueGmailNote({ name, email }, { url, secret, fetchImpl }
 
 export async function handle(request, env = process.env, fetchImpl = fetch) {
   if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
-  if (!ALLOWED_ORIGINS.has(request.headers.get('origin') || '')) return new Response(null, { status: 403 });
+  if (!allowedOrigin(request)) return new Response(null, { status: 403 });
 
   const { name, email, honeypot } = await readSignup(request);
   if (honeypot) return new Response(null, { status: 204 }); // a bot filled the hidden field

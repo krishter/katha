@@ -13,7 +13,7 @@ const env = {
   GMAIL_NOTE_SECRET: 's3cret',
 };
 
-function req(body, { origin = 'https://katha.life', json = true } = {}) {
+function req(body, { origin = 'https://katha.life', json = true, url = 'https://katha.life/api/signup' } = {}) {
   const headers = { origin };
   let payload;
   if (json) {
@@ -23,7 +23,7 @@ function req(body, { origin = 'https://katha.life', json = true } = {}) {
     payload = new FormData();
     for (const [k, v] of Object.entries(body)) payload.set(k, v);
   }
-  return new Request('https://katha.life/api/signup', { method: 'POST', headers, body: payload });
+  return new Request(url, { method: 'POST', headers, body: payload });
 }
 
 // Answers each call in turn: a number is a status with an empty body, an object is a 200 JSON body.
@@ -140,4 +140,13 @@ test('missing Sender settings are a 503', async () => {
   const s = fake();
   const res = await handle(req({ name: 'Asha', email: 'asha@example.com' }), { ...env, SENDER_COHORT_GROUP_ID: '' }, s.fetchImpl);
   assert.equal(res.status, 503);
+});
+
+test('a Vercel preview may call its own /api/signup', async () => {
+  const s = fake(group(0), 201, 302);
+  const preview = 'https://katha-git-feature-x.vercel.app';
+  const res = await handle(req({ name: 'Asha', email: 'asha@example.com' }, { origin: preview, url: `${preview}/api/signup` }), env, s.fetchImpl);
+  assert.equal(res.status, 204);
+  const other = await handle(req({ name: 'Asha', email: 'asha@example.com' }, { origin: preview }), env, fake().fetchImpl);
+  assert.equal(other.status, 403);
 });
