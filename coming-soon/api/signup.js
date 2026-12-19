@@ -91,18 +91,24 @@ export async function addToCohort({ name, email }, { token, groupIds, fetchImpl 
   return { ok: true, via: 'group', status: 200 };
 }
 
-// Hands the sign-up to the Gmail note script. Apps Script answers a POST with a redirect after it
-// has run, so the redirect is not followed and any answer counts as delivered.
+// Hands the sign-up to the Gmail note script. Apps Script runs doPost, then redirects to a page that
+// holds its answer; following the redirect lets us log when the script refuses (a secret mismatch,
+// say). Only the status word is logged, never the name or email.
 export async function queueGmailNote({ name, email }, { url, secret, fetchImpl }) {
-  if (!url || !secret) return false;
+  if (!url || !secret) {
+    console.error('signup: Gmail note not configured (GMAIL_NOTE_URL or GMAIL_NOTE_SECRET missing)');
+    return false;
+  }
   try {
-    await fetchImpl(url, {
+    const res = await fetchImpl(url, {
       method: 'POST',
-      redirect: 'manual',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ secret, name, email }),
     });
-    return true;
+    const answer = await res.json().catch(() => null);
+    if (answer?.status === 'queued') return true;
+    console.error(`signup: Gmail note not queued: HTTP ${res.status}, status ${answer?.status ?? 'unreadable'}`);
+    return false;
   } catch (err) {
     console.error(`signup: Gmail note call failed: ${err?.name || 'error'}`);
     return false;

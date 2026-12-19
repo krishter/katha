@@ -32,6 +32,7 @@ function fake(...answers) {
   const fetchImpl = async (url, init) => {
     calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
     const a = answers[calls.length - 1] ?? 500;
+    if (a === 'queued' || a === 'forbidden') return Response.json({ status: a });
     if (typeof a === 'object') return Response.json(a);
     return new Response('{}', { status: a });
   };
@@ -41,7 +42,7 @@ function fake(...answers) {
 const group = (n) => ({ data: { id: 'c2', recipient_count: n } });
 
 test('a sign-up with room is added to the cohort and pilot groups, then the Gmail note is queued', async () => {
-  const s = fake(group(3), 201, 302);
+  const s = fake(group(3), 201, 'queued');
   const res = await handle(req({ name: '  Asha   Rao ', email: ' Asha@Example.com ' }), env, s.fetchImpl);
   assert.equal(res.status, 204);
   assert.equal(s.calls[0].url, 'https://api.sender.net/v2/groups/c2');
@@ -50,7 +51,6 @@ test('a sign-up with room is added to the cohort and pilot groups, then the Gmai
     email: 'asha@example.com', firstname: 'Asha', groups: ['c2', 'live'], trigger_automation: true,
   });
   assert.equal(s.calls[2].url, env.GMAIL_NOTE_URL);
-  assert.equal(s.calls[2].init.redirect, 'manual');
   assert.deepEqual(s.calls[2].body, { secret: 's3cret', name: 'Asha Rao', email: 'asha@example.com' });
 });
 
@@ -70,7 +70,7 @@ test('the cap defaults to 10 when COHORT_CAP is missing', async () => {
 });
 
 test('an existing subscriber is added to both groups instead', async () => {
-  const s = fake(group(0), 422, 200, 200, 302);
+  const s = fake(group(0), 422, 200, 200, 'queued');
   const res = await handle(req({ name: 'Asha', email: 'asha@example.com' }), env, s.fetchImpl);
   assert.equal(res.status, 204);
   assert.equal(s.calls[2].url, 'https://api.sender.net/v2/subscribers/groups/c2');
@@ -117,7 +117,7 @@ test('name and email are both required', async () => {
 });
 
 test('form-encoded bodies work too', async () => {
-  const s = fake(group(0), 201, 302);
+  const s = fake(group(0), 201, 'queued');
   const res = await handle(req({ name: 'Asha', email: 'asha@example.com' }, { json: false }), env, s.fetchImpl);
   assert.equal(res.status, 204);
 });
@@ -143,10 +143,25 @@ test('missing Sender settings are a 503', async () => {
 });
 
 test('a Vercel preview may call its own /api/signup', async () => {
-  const s = fake(group(0), 201, 302);
+  const s = fake(group(0), 201, 'queued');
   const preview = 'https://katha-git-feature-x.vercel.app';
   const res = await handle(req({ name: 'Asha', email: 'asha@example.com' }, { origin: preview, url: `${preview}/api/signup` }), env, s.fetchImpl);
   assert.equal(res.status, 204);
   const other = await handle(req({ name: 'Asha', email: 'asha@example.com' }, { origin: preview }), env, fake().fetchImpl);
   assert.equal(other.status, 403);
+});
+
+test('a refused Gmail note is logged without failing the sign-up', async () => {
+  const s = fake(group(0), 201, 'forbidden');
+  const logged = [];
+  const orig = console.error;
+  console.error = (m) => logged.push(m);
+  try {
+    const res = await handle(req({ name: 'Asha', email: 'asha@example.com' }), env, s.fetchImpl);
+    assert.equal(res.status, 204);
+  } finally {
+    console.error = orig;
+  }
+  assert.deepEqual(logged, ['signup: Gmail note not queued: HTTP 200, status forbidden']);
+  assert.ok(!logged.join(' ').includes('asha'));
 });
