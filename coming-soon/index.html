@@ -444,7 +444,7 @@ fieldset { border: 0; min-width: 0; }
 <script defer src="main.js"></script>
 </head>
 <body>
-<a class="skip" href="#join">Skip to updates sign-up</a>
+<a class="skip" href="#join">Skip to pilot sign-up</a>
 
 <!-- art:characters -->
 <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
@@ -1501,23 +1501,27 @@ fieldset { border: 0; min-width: 0; }
   <section class="act-vi invite" id="join" aria-labelledby="join-title" tabindex="-1">
     <div class="wrap invite-inner lift">
       <!-- COPY: draft -->
-      <h2 id="join-title" class="display">Cohort 1 of the Katha pilot is full.</h2>
-      <p class="body invite-lede">Thank you to every family who wrote to us. Leave your email and we'll let you know when the next cohort opens, and what's new with Katha.</p>
+      <h2 id="join-title" class="display">Join the next Katha pilot.</h2>
+      <p class="body invite-lede">Cohort 2 has room for 10 families. Leave your name and email, and we'll send you everything you need to set Katha up for your parent. It takes about five minutes.</p>
 
-      <form class="updates-form" id="updates-form" action="https://formspree.io/f/maqrorwa" method="POST">
-        <input type="hidden" name="_subject" value="Katha updates sign-up">
-        <input type="hidden" name="list" value="updates (pilot cohort 1 full)">
-        <!-- Honeypot: hidden from people, filled by bots. Formspree and /api/interest both drop these. -->
+      <form class="updates-form" id="signup-form" action="https://formspree.io/f/maqrorwa" method="POST">
+        <input type="hidden" name="_subject" value="Katha pilot sign-up (cohort 2)">
+        <input type="hidden" name="list" value="pilot cohort 2">
+        <!-- Honeypot: hidden from people, filled by bots. Formspree and /api/signup both drop these. -->
         <input type="text" name="_gotcha" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
-        <div class="f">
-          <label for="f-email">Email</label>
-          <div class="updates-row">
+        <div class="row-2">
+          <div class="f">
+            <label for="f-name">Your name</label>
+            <input id="f-name" name="name" type="text" autocomplete="name" maxlength="100" required>
+          </div>
+          <div class="f">
+            <label for="f-email">Email</label>
             <input id="f-email" name="email" type="email" autocomplete="email" required>
-            <button type="submit" class="submit">Keep me updated</button>
           </div>
         </div>
+        <button type="submit" class="submit">Join the pilot</button>
         <!-- COPY: draft -->
-        <p class="form-note">We'll only write when there's something to tell you, and every email has an unsubscribe link.</p>
+        <p class="form-note">We'll only contact your parent after you both agree.</p>
         <p class="form-status" id="form-status" role="status" aria-live="polite"></p>
       </form>
     </div>
