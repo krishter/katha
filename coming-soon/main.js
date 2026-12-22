@@ -7,37 +7,48 @@
   const $ = (sel, ctx = document) => ctx.querySelector(sel);
   const $$ = (sel, ctx = document) => [...ctx.querySelectorAll(sel)];
 
-  // ---- Updates form: fetch submit with an inline status; posts normally without JS ----
-  const form = $('#updates-form');
+  // ---- Pilot sign-up form: /api/signup adds them in Sender (welcome email + Gmail note). ----
+  // Formspree keeps a copy of every sign-up, and is where the form posts without JS.
+  const form = $('#signup-form');
   if (form) {
     const status = $('#form-status');
     const button = $('.submit', form);
+    const label = button.textContent;
+    const say = (text, kind) => { status.textContent = text; status.className = `form-status ${kind}`; };
+    const formspree = () => fetch(form.action, { method: 'POST', body: new FormData(form), headers: { Accept: 'application/json' }, keepalive: true });
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       button.disabled = true;
       button.textContent = 'Sending…';
-      status.className = 'form-status';
-      status.textContent = '';
+      say('', '');
       try {
-        const res = await fetch(form.action, { method: 'POST', body: new FormData(form), headers: { Accept: 'application/json' } });
-        if (!res.ok) throw new Error(String(res.status));
-        // Add them to the Sender waitlist, which sends the thank-you email. Formspree already has
-        // the sign-up, so a failure here is not shown to them.
-        fetch('/api/interest', {
+        const res = await fetch('/api/signup', {
           method: 'POST',
-          keepalive: true,
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: form.email.value, _gotcha: form._gotcha.value }),
-        }).catch(() => {});
-        status.textContent = "Thank you. We'll write when there's news.";
-        status.classList.add('ok');
-        form.reset();
+          body: JSON.stringify({ name: form.name.value, email: form.email.value, _gotcha: form._gotcha.value }),
+        });
+        if (res.status === 204) {
+          formspree().catch(() => {});
+          say("You're in. Your welcome email is on its way from contact@107labs.io. If it isn't in your inbox in a few minutes, please check Spam or Promotions. We'll also send a short note from katha.life@gmail.com.", 'ok');
+          form.reset();
+        } else if (res.status === 409) {
+          formspree().catch(() => {});
+          say("Cohort 2 has just filled up. We've added you to the list and will write when the next cohort opens.", 'ok');
+          form.reset();
+        } else if (res.status === 400) {
+          say('Please check your name and email and try again.', 'err');
+        } else {
+          // Our side failed. Formspree still gets the sign-up, and Krish follows up by hand.
+          const fs = await formspree();
+          if (!fs.ok) throw new Error(String(fs.status));
+          say("Thank you. We've got your details and will write to you personally.", 'ok');
+          form.reset();
+        }
       } catch {
-        status.textContent = "That didn't go through. Please try again in a moment.";
-        status.classList.add('err');
+        say("That didn't go through. Please try again in a moment.", 'err');
       } finally {
         button.disabled = false;
-        button.textContent = 'Keep me updated';
+        button.textContent = label;
       }
     });
   }

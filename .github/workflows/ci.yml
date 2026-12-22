@@ -180,5 +180,5 @@ jobs:
       - name: index.html matches art and styles
         run: node coming-soon/build.mjs --check
 
-      - name: Test /api/interest
+      - name: Test /api/interest and /api/signup
         run: node --test coming-soon/test/*.test.mjs
